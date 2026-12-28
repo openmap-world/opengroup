@@ -769,6 +769,8 @@ end
 
 -- anyone the player trades whispers with (that's how groups get made)
 function L.seedWhisper(name)
+	-- the game can keep the sender secret in combat: comparing it would be an error
+	if canaccessvalue and not canaccessvalue(name) then return end
 	if type(name) == "string" then L.probe(name, "whispers") end
 end
 

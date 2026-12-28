@@ -696,6 +696,22 @@ units.inst = { player = true, faction = "Horde", first = "Inst", last = "I" }
 assert(not OpenGroup.noteNearby("inst"), "not in instances")
 IsInInstance = function() return false end
 UnitName, UnitFactionGroup, UnitIsPlayer = saveUN, saveUFG, saveUIP
+-- a whisper whose sender the game keeps secret: any use of the name is an error, so no hello
+do
+	local secret = setmetatable({}, { __index = function() error("used a secret name") end })
+	local realType, saveCAV = type, canaccessvalue
+	type = function(v) return rawequal(v, secret) and "string" or realType(v) end
+	canaccessvalue = function(v) return not rawequal(v, secret) end
+	OpenGroup.probed = {}
+	local before = OpenGroup.stats.probes or 0
+	local ok, err = pcall(OpenGroup.seedWhisper, secret)
+	local after = OpenGroup.stats.probes or 0
+	OpenGroup.seedWhisper("Whisper Friend")
+	type, canaccessvalue = realType, saveCAV
+	assert(ok, err)
+	assert(after == before, "no hello to a secret sender")
+	assert((OpenGroup.stats.probes or 0) == before + 1, "a readable sender still gets one")
+end
 -- word of mouth: up to 20 names, in messages older versions read (10 each)
 for n in pairs(OpenGroup.peers) do OpenGroup.peers[n] = nil end
 for i = 1, 25 do OpenGroup.peers["Peer P" .. i] = { shard = (i % 2 == 0) and 47 or 55, level = 60, seen = CLOCK - i } end
