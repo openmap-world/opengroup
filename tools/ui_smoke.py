@@ -65,7 +65,7 @@ INIT=nil
 function CreateScrollBoxListLinearView() local v=mock() v.SetElementInitializer=function(self,t,f) INITS=INITS or {} INITS[#INITS+1]=f INIT=INITS[1] end return v end
 ScrollUtil={InitScrollBoxListWithScrollBar=function() end}
 ''')
-for f in ["Proto.lua","Activities.lua","Quests.lua","Core.lua","Scan.lua","Nearby.lua","Widgets.lua","Alert.lua","UI.lua","AutoInvite.lua","Minimap.lua","GroupFinderTab.lua"]:
+for f in ["Proto.lua","Activities.lua","Quests.lua","Core.lua","Channel.lua","Scan.lua","Nearby.lua","Widgets.lua","Alert.lua","UI.lua","AutoInvite.lua","Minimap.lua","GroupFinderTab.lua"]:
     lua.execute(open(os.path.join(D,f)).read())
 lua.execute(r'''
 OpenGroupDB={ allLevels = true } 
@@ -126,9 +126,31 @@ function fake:CreateCheckbox(text, isSel, onSel) items[text] = onSel end
 function fake:CreateTitle() end
 function fake:CreateDivider() end
 B.buildFilter(fake)
-assert(items["Other servers"] and items["All levels"] and items["Compact rows"] and items["Server"], "filter menu items")
+assert(items["Other servers"] and items["Compact rows"] and items["Server"], "filter menu items")
 items["Other servers"]() assert(OpenGroupDB.where == "other" and B.filtersActive(), "Where from the menu")
-items["All levels"]() assert(OpenGroupDB.allLevels == false, "All levels toggles")
+-- the switches above the list: one click each, and they say what's on
+local function press(seg, key) for _, b in ipairs(seg.buttons) do if b.key == key then b:GetScript("OnClick")(b) return end end error("no switch " .. key) end
+press(B.levelBtn, "mine") assert(OpenGroupDB.allLevels == false, "My level")
+press(B.levelBtn, "all") assert(OpenGroupDB.allLevels == true, "All levels")
+press(B.showBtn, "groups") assert(OpenGroupDB.showKind == "groups", "Groups only")
+press(B.showBtn, "all") assert(OpenGroupDB.showKind == nil, "everyone again")
+press(B.viewBtn, "cards") assert(B.cardsOn(), "Cards")
+press(B.viewBtn, "rows") assert(not B.cardsOn(), "Rows")
+-- the connection card has words for every state the channel can be in
+do
+	local C, real = OpenGroup.channel, OpenGroup.channel.state
+	OpenGroupDB.tab = "network"
+	for state, want in pairs({ live = "Connected", list = "Receiving only", trying = "Connecting...", wait = "Connecting...", full = "Slower connection", shut = "Slower connection", off = "Hidden channel off" }) do
+		C.state = function() return state end
+		OpenGroup_UI.net.refresh()
+		assert(OpenGroup_UI.net.headline == want, "headline for " .. state)
+	end
+	C.state = real
+	assert(OpenGroup_UI.net.boxes["Hidden channel"] and OpenGroup_UI.net.boxes["Show groups as cards"], "settings switches")
+	local n = 0 for _ in pairs(OpenGroup_UI.net.boxes) do n = n + 1 end
+	assert(n == 13, "all 13 settings are on the page")
+	OpenGroupDB.tab = "browse"
+end
 B.resetFilters() assert(OpenGroupDB.where == "all" and not B.filtersActive(), "reset clears filters")
 OpenGroupDB.allLevels = true
 -- the right-click menu: Ask to Join only for a group with room
@@ -303,9 +325,18 @@ assert(SEARCHES == 2, "a direct click on Search tries again")
 -- an empty list with stale results offers Search
 OpenGroup.listings, OpenGroup.nearby = {}, {}
 OpenGroup_Nearby.resultsAt = nil
+CLOCK = CLOCK + 10   -- (that search never got an answer)
 OpenGroupDB.tab = "browse" SlashCmdList.OPENGROUP("") SlashCmdList.OPENGROUP("")
 print("empty list search button:", tostring(OpenGroup_UI.browse.emptySearch.shown))
 assert(OpenGroup_UI.browse.emptySearch.shown == true, "empty state shows Search")
+assert(OpenGroup_UI.browse.emptyWho.shown == true, "empty state offers the /who for OpenGroup players")
+do
+  local asked, real = 0, C_FriendList.SendWho
+  C_FriendList.SendWho = function() asked = asked + 1 end
+  OpenGroup_UI.browse.emptyWho.scripts.OnClick(OpenGroup_UI.browse.emptyWho)
+  assert(asked == 1, "one /who per click")
+  C_FriendList.SendWho = real OpenGroup.scan.inFlight = nil
+end
 -- the List tab: category tiles, then quick picks (recent listings, dungeons for your level)
 local LI = OpenGroup_UI.list
 OpenGroupDB.recent = nil
@@ -374,6 +405,32 @@ local q0 = OpenGroup.queued()
 assert(N.report() == true, "we report our shard")
 print("report queued:", OpenGroup.queued() - q0, "| harvested:", N.stats.harvested)
 assert(OpenGroup.queued() - q0 >= 2 and N.stats.harvested == 1, "a digest to the other shard and a claim to ours")
+-- a player whose chat number isn't known yet gets the digest too
+do
+  local real, to, saved = OpenGroup.send, {}, OpenGroup.peers["Rep R"]
+  OpenGroup.send = function(name, msg) if msg:sub(1, 3) == "F1;" then to[#to + 1] = name end end
+  OpenGroup.peers["Rep R"] = nil OpenGroup.peers["Unknown U"] = { shard = 0, level = 60, seen = CLOCK }
+  assert(N.report() == true and (to[1] == "Unknown U" or to[2] == "Unknown U"), "unknown chat number still gets groups")
+  OpenGroup.peers["Unknown U"] = nil OpenGroup.peers["Rep R"] = saved
+  -- a hello from another server is answered with ours, once per 4 minutes; not from our own, not
+  -- when someone else reports, not with old results, and to 8 players a round at most
+  to = {}
+  OpenGroup.receive("H1;56;60;0.6.3-beta", "New N")
+  assert(#to == 1 and to[1] == "New N", "a hello gets our groups at once")
+  assert(OpenGroup.onHello("New N", 56) == false, "not again right away")
+  assert(OpenGroup.onHello("Same S", 47) == false, "not to our own chat number")
+  N.claims = { ["Aaa A"] = CLOCK }
+  assert(OpenGroup.onHello("Other O", 56) == false, "only the reporter answers")
+  N.claims = {}
+  local at = N.resultsAt N.resultsAt = GetTime() - 301
+  assert(OpenGroup.onHello("Other O", 56) == false, "not with old results")
+  N.resultsAt = at
+  local n = 0
+  for i = 1, 20 do if OpenGroup.onHello("Many M" .. i, 56) then n = n + 1 end end
+  assert(n == 7, "8 a round at most, the first included")
+  OpenGroup.send = real OpenGroup.peers["New N"] = nil
+  print("groups on hello ok")
+end
 -- another shard's LFG chat: rows "LFG 56", repeats collapse, the next digest and time clear them
 OpenGroup.remote = {}
 local c1 = Pr.chatDigest(56, 4, { { leader = "Chat Poster", age = 10, act = 0, need = 1, size = 1, text = "LFM ZF need tank" },
@@ -493,6 +550,7 @@ print("server:", Nb.serverName(), "|", Nb.whereText(56), "|", Nb.whereText(61), 
 assert(Nb.serverName() == "Chat 47 + 56", "our server as its Trade numbers")
 assert(Nb.whereText(56) == "Your server" and Nb.whereText(61) == "Other server" and Nb.whereText(70) == "Chat 70", "row labels")
 assert(Nb.whereTip(70):find("server unknown"), "unknown says so")
+assert(Nb.whereText(0) == "OpenGroup" and not Nb.whereTip(0):find("nknown"), "no chat number: no made-up place")
 -- one reporter per server: a player on Trade 56 (our server) stands by and gets no digest
 OpenGroup.nearby = {}
 OpenGroup.nearby["Near Two"] = { leader = "Near Two", src = "finder", size = 3, need = 6, acts = {30}, got = CLOCK, level = 0, shard = 47 }
@@ -864,16 +922,27 @@ OpenGroup_UI.chat.search = ""
 OpenGroupDB.chatShowTrade = false
 assert(#OpenGroup_UI.chat.rows() == 1 and OpenGroup_UI.chat.rows()[1].kind == "l", "the Trade filter")
 OpenGroupDB.chatShowTrade = nil
+do
+	local C = OpenGroup_UI.chat
+	local function press(seg, key) for _, b in ipairs(seg.buttons) do if b.key == key then b:GetScript("OnClick")(b) return end end error("no switch " .. key) end
+	press(C.kinds, "t") for _, e in ipairs(C.rows()) do assert(e.kind == "t", "Trade only") end
+	press(C.kinds, "l") for _, e in ipairs(C.rows()) do assert(e.kind == "l" or e.group, "Groups only") end
+	press(C.kinds, "all") assert(#C.rows() == 4, "all again")
+	press(C.whose, "other") for _, e in ipairs(C.rows()) do assert(not e.mine, "not my own chat's") end
+	C.search = "no such thing" C.refresh() assert(C.none.shown, "says nothing matches")
+	C.none.all:GetScript("OnClick")() assert(#C.rows() == 4 and not C.none.shown, "Show everything")
+	assert(type(C.cardHeight(C.rows()[1])) == "number", "a card's height")
+end
 local crow = CreateFrame("Button") crow.built = false
 INITS[#INITS - 2](crow, chatRows[1])
-crow.scripts.OnEnter(crow)
+crow.scripts.OnEnter(crow) assert(crow.act.shown and not crow.age.shown, "hover says what a click does") crow.scripts.OnLeave(crow)
 GetChannelList = function() return 1, "Trade 47", false end
 print("world chat ok")
 -- Report a problem: a link to the issue form with version and details, and no names in it
 OpenGroup.lastError = "Interface/AddOns/OpenGroup/Core.lua:12: oops"
 local url = OpenGroup.reportURL("bug")
 print("report link length:", #url)
-assert(url:find("template=from-game.yml", 1, true) and url:find("version=0.6.3", 1, true) and url:find("status=", 1, true), "the form, the version and the details")
+assert(url:find("template=from-game.yml", 1, true) and url:find("version=" .. OpenGroup.VERSION, 1, true) and url:find("status=", 1, true), "the form, the version and the details")
 local details = OpenGroup.reportDetails()
 assert(details:find("Settings: share LFG chat", 1, true) and details:find("Last error: Interface/AddOns/OpenGroup/Core.lua:12: oops", 1, true), "details: settings and the last error")
 assert(not url:find("Ann", 1, true) and not details:find("Ann A", 1, true), "no character names")
@@ -957,6 +1026,294 @@ assert(OpenGroup_UI.browse.questPrompt == nil, "the setting turns the offer off"
 OpenGroupDB.questPrompt = nil
 OpenGroup.listings["Any A"] = nil
 print("quest offer ok")
+-- Custom, with the game's one activity called "Custom": your own words, and those are what others see
+do
+	local As, LI = OpenGroup_Activities, OpenGroup_UI.list
+	local cat for _, c in ipairs(As.load()) do if c.id == 6 then cat = c end end
+	local was = cat.acts
+	cat.acts = { 77 } As.info[77] = { id = 77, name = "Custom", short = "Custom", min = 0, max = 0, cat = 6 }
+	OpenGroup.mine = nil
+	assert(LI.freeText(cat) and not LI.freeText(As.category(2)), "Custom is free text, Dungeons isn't")
+	OpenGroupDB.tab = "list"
+	LI.openCategory(6)
+	assert(LI.titleBox.shown, "the box to say what it's for is there")
+	LI.titleBox.text = "" LI.titleBox:GetScript("OnTextChanged")(LI.titleBox)
+	LI.listBtn:GetScript("OnClick")(LI.listBtn)
+	assert(OpenGroup.mine == nil, "not without saying what for")
+	LI.titleBox.text = "Hogger" LI.titleBox:GetScript("OnTextChanged")(LI.titleBox)
+	LI.setNeed(4)
+	LI.listBtn:GetScript("OnClick")(LI.listBtn)
+	assert(OpenGroup.mine and OpenGroup.titleOf(OpenGroup.mine) == "Hogger", "listed under your own words")
+	OpenGroup.mine = nil cat.acts = was As.info[77] = nil OpenGroupDB.tab = "browse"
+	print("custom ok")
+end
+-- dungeon entrances, bosses and OpenMap's card
+do
+	local As, Bm, Qm = OpenGroup_Activities, OpenGroup_UI.browse, OpenGroup_Quests
+	assert(As.mapOf(30) == 230 and As.mapOf(32) == 389 and As.mapOf(40) == nil, "activities know their instance")
+	assert(next(As.mapsNamed("The Stockade")) == 34 and As.mapsNamed("Elwynn Forest") == nil, "by name, the odd one too")
+	-- Westfall's corners in world yards: the Deadmines lands at about 38, 77
+	local realMap = C_Map
+	function CreateVector2D(x, y) return { x = x, y = y } end
+	local corner = { [1436] = { { x = -9400, y = 3016.67 }, { x = -11733.3, y = -483.33 } }, [1427] = { { x = -6100, y = -322.9 }, { x = -7587.5, y = -2554.2 } } }
+	local waypoint
+	C_Map = { GetWorldPosFromMapPos = function(ui, v) return 0, corner[ui] and corner[ui][v.x == 0 and 1 or 2] end, GetMapInfo = function() return { name = "Searing Gorge" } end,
+		CanSetUserWaypointOnMap = function() return true end, SetUserWaypoint = function(p) waypoint = p end }
+	UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m = m, x = x, y = y } end }
+	As.info[901] = { id = 901, name = "The Deadmines", short = "", min = 17, max = 26, cat = 2 }
+	local ui, x, y = As.entrance(901)
+	assert(ui == 1436 and math.abs(x - 0.38) < 0.01 and math.abs(y - 0.775) < 0.01, "the Deadmines' way in")
+	corner[1436] = nil assert(As.entrance(901) == nil, "no corners, no guess")
+	As.info[901] = nil
+	-- Show on map: the waypoint, the map, and OpenMap's glide
+	local opened, asked, glide
+	WorldMapFrame = { shown = false, IsShown = function(self) return self.shown end, SetMapID = function(_, m) asked = m end }
+	function ToggleWorldMap() WorldMapFrame.shown = true opened = true end
+	OpenMapAPI = { major = 1, WorldFromMap = function() return 0.4, 0.6 end, ShowWorld = function(u, v) glide = u .. "," .. v end }
+	local after = C_Timer.After C_Timer.After = function(_, f) f() end
+	Bm.showOnMap({ 30 })
+	assert(waypoint and waypoint.m == 1427 and opened and asked == 1427 and glide == "0.4,0.6", "Show on map")
+	C_Timer.After = after
+	-- in a fight: the waypoint only
+	opened, WorldMapFrame.shown = nil, false
+	local lock = InCombatLockdown InCombatLockdown = function() return true end
+	Bm.showOnMap({ 30 }) assert(not opened, "the map stays shut in a fight") InCombatLockdown = lock
+	-- right-click has it for a dungeon only
+	local function has(l) for _, it in ipairs(Bm.personItems("Some One", l)) do if it.key == "map" then return true end end return false end
+	assert(has({ size = 3, acts = { 30 }, cat = 2 }) and not has({ size = 3, acts = {}, cat = 6 }), "in the menu for a dungeon")
+	-- the card: registered at login, and it lists who's there
+	local section
+	OpenMapAPI.RegisterDungeonSection = function(owner, fn) assert(owner == "OpenGroup") section = fn end
+	Bm.mapLogin:GetScript("OnEvent")()
+	OpenGroup.listings["Card G"] = { leader = "Card G", seq = 1, shard = 55, level = 58, size = 3, hops = 0, class = "MAGE", need = 3, cat = 2, acts = {30}, price = 0, quest = 0, title = "", note = "", got = CLOCK }
+	local title, lines = section({ instances = { { name = "Blackrock Depths" } } })
+	local all = table.concat(lines, " ")
+	assert(title == "OpenGroup" and all:find("Card G", 1, true) and all:find("needs", 1, true), "who's listed, on the card: " .. all)
+	OpenGroup.listings["Card G"] = nil
+	assert(section({ instances = { { name = "Gnomeregan" } } }) == nil and section({}) == nil, "nothing for a dungeon the game's list hasn't got")
+	local _, none = section({ instances = { { name = "Ragefire Chasm" } } })
+	assert(#none == 1 and none[1]:find("Nobody", 1, true), "says so when nobody is")
+	-- our panel on OpenMap's dungeon map
+	OpenGroup.listings["Card G"] = { leader = "Card G", seq = 1, shard = 55, level = 58, size = 3, hops = 0, class = "MAGE", need = 3, cat = 2, acts = {30}, price = 0, quest = 0, title = "", note = "", got = CLOCK }
+	Bm.mapLook:GetScript("OnUpdate")(Bm.mapLook, 1)
+	assert(rawget(Bm, "mapPanel") == nil, "nothing before OpenMap opens one")
+	OpenMapDungeonView = CreateFrame("Frame") OpenMapDungeonView.inst = { 230, "Blackrock Depths", false, 52, 60 }
+	Bm.mapLook:GetScript("OnUpdate")(Bm.mapLook, 1)
+	local mp = Bm.mapPanel
+	assert(mp and mp.title.text:find("listed", 1, true) == nil and mp.title.text:find("group", 1, true), "the panel counts: " .. mp.title.text)
+	local seenG = false for _, t in ipairs(mp.lines) do if t.text:find("Card G", 1, true) then seenG = true end end
+	assert(seenG, "and names who")
+	mp.head:GetScript("OnClick")() assert(OpenGroupDB.mapFolded and not mp.find.shown, "folds") mp.head:GetScript("OnClick")() assert(mp.find.shown, "and opens")
+	local keepSearch, sentCat, sentActs = C_LFGList.Search, nil, nil
+	C_LFGList.Search = function(c, _, _, _, _, _, acts) sentCat, sentActs = c, acts end
+	CLOCK = CLOCK + 1000 OpenGroup.listings["Card G"].got = CLOCK
+	OpenGroupDB.showKind, OpenGroupDB.where = "players", "chat"
+	mp.find:GetScript("OnClick")() assert(OpenGroupDB.tab == "browse" and Bm.pickedActivities()[1] == 30, "Find groups")
+	assert(sentCat == 2 and sentActs and #sentActs == 1 and sentActs[1] == 30, "searches the Group Finder for that dungeon only")
+	assert(OpenGroupDB.showKind == nil and OpenGroupDB.where == "all", "with no other filter in the way")
+	OpenGroup.listings["Card G"] = nil
+	local Nn = OpenGroup_Nearby
+	assert(Nn.searching(), "waiting for the answer")
+	local other = { leader = "Other Dungeon", src = "finder", cat = 2, acts = {31}, size = 2, need = 1, got = CLOCK, level = 58, note = "" }
+	OpenGroup.nearby["Other Dungeon"] = other
+	local keepGet = C_LFGList.GetFilteredSearchResults
+	C_LFGList.GetFilteredSearchResults = function() return 0, {} end
+	Nn.onEvent(nil, "LFG_LIST_SEARCH_RESULTS_RECEIVED") C_LFGList.GetFilteredSearchResults = keepGet
+	assert(OpenGroup.nearby["Other Dungeon"], "a search for one dungeon doesn't drop another's groups")
+	OpenGroup.nearby["Other Dungeon"] = nil
+	assert(not Nn.searching() and not Nn.stale({30}) and Nn.stale({}) and Nn.stale({31}), "fresh for what was searched, old for the rest")
+	local keepMine, keepRemote = OpenGroup.mine, OpenGroup.remote OpenGroup.mine, OpenGroup.remote = nil, {}
+	Bm.refresh() assert(Bm.emptyMake.shown and not Bm.emptyWho.shown, "nobody: offers to make one")
+	Bm.emptyMake:GetScript("OnClick")() assert(OpenGroupDB.tab == "list", "and does") OpenGroupDB.tab = "browse"
+	C_LFGList.Search = keepSearch OpenGroup.mine, OpenGroup.remote = keepMine, keepRemote
+	Bm.clearActivities()
+	-- the first Make a group of a session: the last listing is remembered, and must not win
+	do
+		local d, keep = OpenGroup_UI.list.draft, OpenGroupDB.draft
+		for _, open in ipairs({ true, false }) do
+			d.loaded, d.acts, d.cat = nil, {}, nil
+			OpenGroupDB.draft = { cat = 2, acts = { 31 }, need = 4, note = "old words", title = "" }
+			if open then OpenGroup_UI.win:Show() else OpenGroup_UI.win:Hide() end
+			OpenGroupDB.tab = "browse"
+			mp.make:GetScript("OnClick")()
+			assert(OpenGroupDB.tab == "list" and OpenGroup_UI.win:IsShown(), "Make a group opens the page")
+			assert(d.cat == 2 and #d.acts == 1 and d.acts[1] == 30 and d.note == "", "with this dungeon ticked, not the last one: " .. table.concat(d.acts, ","))
+		end
+		OpenGroupDB.draft, OpenGroupDB.tab = keep, "browse"
+	end
+	OpenMapDungeonView.inst = { 90, "Gnomeregan" } mp:GetScript("OnUpdate")(mp, 0.1)
+	assert(mp.need == false and not mp.find.shown and mp.lines[1].text:find("doesn't have", 1, true), "another dungeon: painted again, and says why it's empty")
+	OpenGroup.listings["Card G"] = nil OpenMapDungeonView = nil
+	-- the number on OpenMap's entrances
+	local function kids(...) local t = {...} return function() return unpack(t) end end
+	local function entrance(...) local p = CreateFrame("Button") p.instances = {...} p.levelText = p:CreateFontString() return p end
+	local brd, rfc = entrance({ 230, "Blackrock Depths" }, { 409, "Molten Core" }), entrance({ 389, "Ragefire Chasm" })
+	for _, p in ipairs({ brd, rfc }) do p.ogActs, p.ogText, p.ogGroups = false, false, false end
+	local cell, mapWas, remWas = CreateFrame("Frame"), WorldMapFrame, OpenGroup.remote
+	cell.instances = false cell.GetChildren = kids(brd, rfc) brd.IsForbidden = function() return false end rfc.IsForbidden = brd.IsForbidden cell.IsForbidden = brd.IsForbidden
+	WorldMapFrame = { IsShown = function() return true end, ScrollContainer = { GetChildren = kids(cell) } }
+	OpenGroup.remote = {}
+	local function who(n, size) OpenGroup.listings[n] = { leader = n, seq = 1, shard = 55, level = 58, size = size, hops = 0, class = "MAGE", need = 3, cat = 2, acts = {30}, price = 0, quest = 0, title = "", note = "", got = CLOCK } end
+	who("Pin A", 3) who("Pin B", 2) who("Pin C", 1)
+	Bm.mapTick:GetScript("OnUpdate")(Bm.mapTick, 2)
+	assert(#Bm.mapPins == 2, "both entrances found: " .. #Bm.mapPins)
+	assert(brd.ogGroups == 2 and brd.ogPlayers == 1 and brd.ogText.shown and tostring(brd.ogText.text) == "2", "2 groups, 1 player")
+	assert(rfc.ogGroups == 0 and rfc.ogText.shown == false, "no number where there are none")
+	for _, n in ipairs({ "Pin A", "Pin B", "Pin C" }) do OpenGroup.listings[n] = nil end
+	Bm.mapTick:GetScript("OnUpdate")(Bm.mapTick, 2)
+	assert(brd.ogText.shown == false, "and it goes when they do")
+	WorldMapFrame, OpenGroup.remote = mapWas, remWas
+	-- a boss named in an objective is its dungeon, without Questie
+	assert(As.mapOfBoss("Emperor Dagran Thaurissan slain: 0/1") == 230 and As.mapOfBoss("Kobold slain: 0/8") == nil, "bosses")
+	local gi, gn, go = C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetQuestObjectives
+	C_QuestLog.GetInfo = function(i) return ({ { isHeader = true, title = "Badlands" }, { questID = 777, title = "The Royal Rescue", level = 59 } })[i] end
+	C_QuestLog.GetNumQuestLogEntries = function() return 2 end
+	local over = false
+	C_QuestLog.GetQuestObjectives = function() return { { text = "Emperor Dagran Thaurissan slain: 0/1", type = "monster", finished = over } } end
+	Qm.needsChanged()
+	assert(Qm.needs()[1] and Qm.needs()[1].acts[1] == 30, "the boss gives the dungeon")
+	over = true Qm.needsChanged()
+	assert(#Qm.needs() == 0, "not once he's dead")
+	C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetQuestObjectives = gi, gn, go
+	Qm.needsChanged()
+	OpenMapAPI, WorldMapFrame, ToggleWorldMap, C_Map, UiMapPoint, CreateVector2D = nil, nil, nil, realMap, nil, nil
+	print("map ok")
+end
+-- what your quests need a group for: from the quest log, Questie, Polestar and RestedXP
+do
+	local Bn, realInfo, realNum, realObj = OpenGroup_UI.browse, C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetQuestObjectives
+	OpenGroup.mine = nil
+	local logs = { { isHeader = true, title = "Blackrock Depths" }, { questID = 501, title = "Dark Iron Legacy", level = 52 }, { questID = 502, title = "Finished One", level = 52 },
+		{ questID = 503, title = "Marshal Windsor", level = 54 }, { isHeader = true, title = "Ragefire Chasm" }, { questID = 504, title = "Too Low", level = 15 },
+		{ isHeader = true, title = "Felwood" }, { questID = 505, title = "Walk There", level = 50 }, { questID = 506, title = "Big Bad", level = 55 }, { questID = 507, title = "Three Of You", level = 55, suggestedGroup = 3 } }
+	C_QuestLog.GetInfo = function(i) return logs[i] end
+	C_QuestLog.GetNumQuestLogEntries = function() return #logs end
+	C_QuestLog.IsComplete = function(id) return id == 502 end
+	C_QuestLog.GetQuestTagInfo = function() return nil end
+	local function names() OpenGroup_Quests.needsChanged() local t = {} for _, s in ipairs(OpenGroup_Quests.needs()) do t[#t + 1] = Bn.needTitle(s) end return table.concat(t, "|") end
+	assert(names() == "Blackrock Depths|Three Of You", "from the log alone: " .. names())
+	assert(OpenGroup_Quests.needsError == nil, tostring(OpenGroup_Quests.needsError))
+	assert(#OpenGroup_Quests.needs()[1].quests == 2, "two open quests there, the finished one left out")
+	-- Questie: 506 wants a rare
+	GetLibQuestieDB = function(v) assert(v == 8) return { Quest = { objectives = function(id) return id == 506 and { { { 9001 } } } or {} end, zoneOrSort = function() return 0 end },
+		Npc = { rank = function(id) return id == 9001 and 4 or 0 end, name = function() return "Old Fang" end } } end
+	assert(names() == "Blackrock Depths|Big Bad|Three Of You", "with Questie: " .. names())
+	assert(Bn.needLine(OpenGroup_Quests.needs()[2]):find("Old Fang, a rare", 1, true), "names the rare")
+	-- Polestar: that rare is the step now, Stratholme comes up; an accept goal says nothing
+	local calls = 0
+	Polestar = { API = { GetProgressSnapshot = function() calls = calls + 1 return { state = "active", live = { title = "Felwood", goals = { { action = "accept", status = "open", questID = 507 }, { action = "kill", status = "open", questID = 506, text = "Kill Old Fang" } } }, upcoming = { { title = "Run Stratholme" } } } end } }
+	assert(names() == "Big Bad|Stratholme|Blackrock Depths|Three Of You", "with Polestar: " .. names())
+	assert(Bn.needLine(OpenGroup_Quests.needs()[1]):find("Your Polestar step now", 1, true) and calls > 0, "says where it's from")
+	Polestar.API.GetProgressSnapshot = function() error("broken") end
+	assert(names() == "Blackrock Depths|Big Bad|Three Of You", "a broken guide addon changes nothing")
+	Polestar = nil
+	-- RestedXP: the current step's quest
+	RXPCData = { currentStep = 2 }
+	RXP = { currentGuide = { steps = { { elements = { { tag = "kill", questId = 506 } } }, { elements = { { tag = "complete", questId = 507, text = "Do it" } } } } } }
+	assert(names() == "Three Of You|Blackrock Depths|Big Bad", "with RestedXP: " .. names())
+	RXP, RXPCData = nil, nil
+	-- further ahead: only the first step that needs a group, with how far off it is
+	local function filler(n, t) for _ = 1, n do t[#t + 1] = { goals = { { t = "goto" } }, elements = { { tag = "goto" } } } end return t end
+	local ps = filler(1, {})
+	ps[#ps + 1] = { goals = { { t = "accept", quest = 601, title = "Pick Up", group = { kind = "dungeon", name = "Stratholme" } } } }
+	ps[#ps + 1] = { goals = { { t = "kill", quest = 602, title = "Just Near", group = { kind = "elite", near = true, rank = 1 } } } }
+	ps[#ps + 1] = { no = true, goals = { { t = "kill", quest = 603, title = "Other Class", group = { kind = "elite", rank = 1 } } } }
+	filler(9, ps)
+	ps[#ps + 1] = { goals = { { t = "kill", quest = 604, title = "The Big One", npcName = "Hogger", group = { kind = "elite", rank = 1 } } } }
+	ps[#ps + 1] = { goals = { { t = "collect", quest = 605, group = { kind = "dungeon", name = "Stratholme" } } } }
+	Polestar = { API = { GetProgressSnapshot = function() return { state = "active", live = { title = "Walk", goals = {} }, upcoming = {} } end },
+		Engine = { GetGuide = function() return { steps = ps } end, GetLiveStep = function() return 1 end, Applies = function(i) return not ps[i].no end, IsStepSkipped = function() return false end, StepPasses = function() return false end } }
+	assert(names() == "The Big One|Blackrock Depths|Big Bad|Three Of You", "Polestar further ahead: " .. names())
+	local far = Bn.needLine(OpenGroup_Quests.needs()[1])
+	assert(far:find("In about 12 steps (Polestar)", 1, true) and far:find("Hogger, an elite", 1, true), far)
+	C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == 604 end
+	assert(names():find("^Stratholme|"), "one already handed in is passed over: " .. names())
+	C_QuestLog.IsQuestFlaggedCompleted = nil
+	C_QuestLog.IsQuestFlaggedCompleted = nil
+	-- 0.5.1, without the snapshot: the step now comes from the guide too, finished goals left out
+	local full, gone = Polestar.Engine, false
+	Polestar.API = { version = 1 }
+	full.GetLiveStep = function() return 14 end
+	full.GoalDone = function(i, g) return gone and i == 14 and g == 1 end
+	names()
+	assert(OpenGroup_Quests.needs()[1].when == "now" and Bn.needTitle(OpenGroup_Quests.needs()[1]) == "The Big One", "Polestar 0.5.1: the step now")
+	gone = true
+	assert(names():find("^Stratholme|"), "a finished goal isn't shown: " .. names())
+	Polestar.Engine = { GetGuide = function() error("changed") end }
+	assert(names() == "Blackrock Depths|Big Bad|Three Of You", "Polestar changed inside: back to the rest")
+	Polestar = nil
+	local rx = filler(20, {})
+	rx[#rx + 1] = { dungeon = "STRAT", elements = { { tag = "goto" } } }
+	filler(10, rx)
+	RXP = { dungeons = { STRAT = "Stratholme" }, currentGuide = { steps = rx }, GetGuideProgress = function() return 1, 5 end }
+	assert(names() == "Stratholme|Blackrock Depths|Big Bad|Three Of You", "RestedXP further ahead: " .. names())
+	assert(OpenGroup_Quests.needs()[1].away == 20, "20 steps off")
+	table.insert(rx, 2, rx[1]) for _ = 1, 5 do table.insert(rx, 2, rx[1]) end
+	assert(names() == "Blackrock Depths|Big Bad|Three Of You", "26 steps off is too far: " .. names())
+	RXP = nil
+	-- a dungeon's quests first: Polestar knows which are left to pick up
+	do
+		local take, real, opened, whole = { { quest = { id = 777, title = "Not Yet Taken", level = 55 }, giver = { name = "Old Man", map = 1428 } } }, C_Timer.After, nil, true
+		Polestar = { Dungeons = { Load = function() return true end, Find = function(n) return n == "Blackrock Depths" and "blackrock-depths" or nil end, Get = function() return { map = 230 } end, ForMap = function() return nil end,
+			PickupPlan = function(k, offer) assert(k == "blackrock-depths" and offer == true) return { take = take, carried = { {}, {} } } end, PickUp = function(k) opened = k return "guide" end } }
+		local function brd() OpenGroup_Quests.needsChanged() for _, s in ipairs(OpenGroup_Quests.needs()) do if s.name == "Blackrock Depths" then return s end end end
+		local s = brd()
+		assert(s and s.missing and #s.missing == 1 and s.have == 2 and OpenGroup_Quests.needsError == nil, "one quest still to get")
+		local line = Bn.needLine(s)
+		assert(line:find("Get this quest first", 1, true) and line:find("Not Yet Taken", 1, true), line)
+		OpenGroupDB.tab = "browse" Bn.setQuest(nil) Bn.clearActivities() Bn.questPrompt = nil Bn.needBar.at = 1
+		Bn.paintNeeds(false)
+		assert(Bn.needBar.need == s and Bn.needBar.pick.shown and not Bn.needBar.find.shown and not Bn.needBar.make.shown, "no group buttons until then")
+		assert(Bn.needBar.count.text:find("2 of its 3", 1, true), Bn.needBar.count.text)
+		Bn.needBar.pick:GetScript("OnClick")() assert(opened == "blackrock-depths", "Polestar's guide to them")
+		-- picked up: the log changed
+		take = {} local num = C_QuestLog.GetNumQuestLogEntries local lvl = UnitLevel
+		UnitLevel = function() return (lvl("player") or 0) + 0.5 end
+		s = brd() UnitLevel = lvl
+		assert(s and not s.missing and s.ready and Bn.needLine(s):find("You have all its quests", 1, true), "all picked up: ready")
+		-- travel times still being worked out: nothing said, then the answer
+		local queue = {}
+		C_Timer.After = function(_, fn) queue[#queue + 1] = fn end
+		Polestar.Dungeons.CanBudget = function() return true end Polestar.Dungeons.Kept = function() return {} end Polestar.Dungeons.PlanQueued = function() whole = true end
+		Polestar.Dungeons.WithKept = function(_, n, fn) return fn(), whole end
+		whole = false
+		s = brd() assert(s == nil and #queue > 0, "not a word while it's checking")
+		for _ = 1, 3 do local q = queue queue = {} for _, fn in ipairs(q) do fn() end end
+		s = brd() assert(s and s.ready, "then the answer")
+		Polestar.Dungeons.Load = function() error("changed") end
+		UnitLevel = function() return (lvl("player") or 0) + 0.5 end
+		s = brd() UnitLevel = lvl
+		assert(s and not s.missing and not s.ready, "can't tell: as before")
+		C_Timer.After = real Polestar = nil
+		-- RestedXP: the accepts its guide still has before the run
+		RXP = { dungeons = { BRD = "Blackrock Depths" }, GetGuideProgress = function() return 1, 3 end, currentGuide = { steps = {
+			{ elements = { { tag = "goto" } } }, { dungeon = "BRD", elements = { { tag = "accept", questId = 778, title = "Rested One" } } }, { dungeon = "BRD", elements = { { tag = "goto" } } } } } }
+		s = brd() assert(s and s.missing and s.missing[1].title == "Rested One", "RestedXP's")
+		Bn.paintNeeds(false)
+		RXP = nil
+	end
+	-- the bar: counts, find, make, next, close
+	names()
+	OpenGroupDB.tab = "browse" Bn.setQuest(nil) Bn.clearActivities() Bn.questPrompt = nil
+	Bn.needBar.at = 1
+	assert(Bn.paintNeeds(false) == 88 and Bn.needBar.need.name == "Blackrock Depths", "the bar shows it")
+	assert(Bn.needBar.count.text:find("listed", 1, true), "and who's listed")
+	Bn.needBar.find:GetScript("OnClick")()
+	assert(Bn.pickedActivities()[1] == 30, "Find groups filters Browse to it")
+	Bn.clearActivities() Bn.paintNeeds(false)
+	Bn.needBar.make:GetScript("OnClick")()
+	assert(OpenGroupDB.tab == "list", "Make a group opens the form")
+	OpenGroupDB.tab = "browse" Bn.paintNeeds(false)
+	Bn.needBar.close:GetScript("OnClick")() 
+	assert(Bn.paintNeeds(false) == 88 and Bn.needBar.need.name ~= "Blackrock Depths", "closed ones stay away")
+	OpenGroupDB.questNeeds = false
+	assert(Bn.paintNeeds(false) == 0, "the setting turns it off")
+	OpenGroupDB.questNeeds = nil OpenGroup_Quests.hidden = {}
+	GetLibQuestieDB = nil
+	C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetQuestObjectives, C_QuestLog.GetQuestTagInfo, C_QuestLog.IsComplete = realInfo, realNum, realObj, nil, nil
+	OpenGroup_Quests.needsChanged() Bn.setQuest(nil) Bn.clearActivities()
+	print("quest needs ok")
+end
 -- Show: groups / players; a header click picks its activity, shift adds, again clears
 local Bh = OpenGroup_UI.browse
 OpenGroup.listings["Grp G"] = { leader = "Grp G", seq = 1, shard = 55, level = 58, size = 3, hops = 0, class = "MAGE", need = 2, cat = 2, acts = {30}, price = 0, quest = 0, title = "", note = "", got = CLOCK }
@@ -1048,7 +1405,106 @@ Ff.searchClick()
 OpenGroup.scan.inFlight = nil
 assert(#Ff.results == 0, "new levels: a new list")
 Ff.clear()
+-- the roles pick classes, the icons change them; the button says what the next click does
+do
+	Ff.paint()
+	OpenGroupDB.findMsg = nil Ff.searching = false   -- (the search above was thrown away unanswered)
+	Ff.setRole("heal")
+	assert(#Ff.classes == 3 and Ff.searchBtn:GetText() == "Search" and Ff.msg:GetText():find("healer", 1, true), "Healer: three classes for the Horde")
+	assert(#Ff.classBtns == 8, "a class icon each")
+	local function answer(l, n) local cb = OpenGroup.scan.inFlight.find OpenGroup.scan.inFlight = nil cb(l, n) end
+	OpenGroup.scan.inFlight = nil
+	Ff.searchClick() assert(Ff.searchBtn:GetText() == "Searching...", "searching")
+	answer(nil)
+	assert(Ff.failed and #Ff.covered == 0 and Ff.turn == 0 and Ff.empty:GetText():find("didn't answer", 1, true), "no answer isn't 'nobody': same class again")
+	Ff.searchClick() answer({}, 0)
+	assert(Ff.empty:GetText():find("Nobody online", 1, true) and Ff.searchBtn:GetText():find("^Next: "), "nobody, and the next class: " .. Ff.searchBtn:GetText())
+	Ff.searchClick() answer({ { fullName = "Heal Z", level = 58, classStr = "Shaman", filename = "SHAMAN", area = "Felwood" } }, 1)
+	Ff.searchClick() answer({}, 0)
+	assert(Ff.searchBtn:GetText() == "Search again" and #Ff.covered == 3, "all done")
+	Ff.searchClick() answer({}, 0)
+	assert(#Ff.covered == 3, "again: no class counted twice")
+	assert(Ff.footer.shown == false or OpenGroupDB.tab == "find", "the message box only on this page")
+	local inv, keep = nil, C_PartyInfo
+	C_PartyInfo = { InviteUnit = function(n) inv = n end }
+	Ff.invite(Ff.results[1]) C_PartyInfo = keep
+	assert(inv == "Heal Z" and Ff.invited["Heal Z"], "Invite")
+	Ff.toggleClass("DRUID") assert(#Ff.classes == 2 and Ff.role == "own", "an icon takes one out")
+	Ff.toggleClass("PRIEST") Ff.toggleClass("SHAMAN") assert(#Ff.classes == 0 and Ff.role == "any", "none left: anyone")
+	-- changed while a search is out: its answer is dropped
+	Ff.searchClick() Ff.clear() answer({ { fullName = "Late L", level = 58 } }, 1)
+	assert(#Ff.results == 0, "a cleared list stays clear")
+end
 print("find several ok")
+Ff.setRole("dps") assert(#Ff.classes == 0 and Ff.role == "dps" and Ff.msg:GetText():find("damage", 1, true), "Damage: every class, one search") Ff.setRole("any")
+-- near a dungeon
+do
+	local B, A, P = OpenGroup_UI.browse, OpenGroup_Activities, OpenGroup_Proto
+	local keep = { L = OpenGroup.listings, N = OpenGroup.nearby, R = OpenGroup.remote, mine = OpenGroup.mine, up = UnitPosition, mp = C_Map, v = CreateVector2D, gm = GetNumGroupMembers, uc = UnitClass, tell = ChatFrame_SendTell, ctell = OpenGroup.channel.tell, inst = IsInInstance, pi = C_PartyInfo }
+	CreateVector2D = function(x, y) return { x = x, y = y } end
+	C_Map = setmetatable({ GetWorldPosFromMapPos = function(ui, v) return ui == 1427 and 0 or 1, { x = v.x * 1000, y = v.y * 1000 } end }, { __index = keep.mp })
+	local px, py = 0, 0
+	UnitPosition = function() return px, py, 0, 0 end
+	IsInInstance = function() return false end
+	local n = 1 GetNumGroupMembers = function() return n end
+	UnitClass = function() return "Priest", "PRIEST" end
+	local toldN = {} OpenGroup.channel.tell = function(m) toldN[#toldN + 1] = m return true end
+	local whispered ChatFrame_SendTell = function(x) whispered = x end
+	local function grp(name, size, need, cls, spots) OpenGroup.listings[name] = { leader = name, seq = 1, shard = 55, level = 56, size = size, hops = 0, class = cls or "WARRIOR", need = need, cat = 2, acts = {30}, price = 0, quest = 0, title = "", note = "", got = CLOCK, spots = spots } end
+	local function tick(s) CLOCK = CLOCK + (s or 100) B.nearTick() end
+	OpenGroup.listings, OpenGroup.nearby, OpenGroup.remote, OpenGroup.mine = {}, {}, {}, nil
+	B.nearReset() n = 0
+	grp("Tank Only", 4, 1) grp("Need Heal", 3, 2) grp("Full Up", 5, 2) grp("Solo Guy", 1, 2)
+	tick() assert(rawget(B, "nearCard") == nil or not B.nearCard.shown, "nowhere near: nothing")
+	px, py = -7178.1 + 100, -928.6
+	assert(A.entrancesNear(300)[230], "100 yards from Blackrock Depths")
+	tick()
+	local c = B.nearCard
+	assert(c.shown and c.text.text:find("Need Heal", 1, true) and c.text.text:find("a healer", 1, true) and c.title.text:find("Blackrock Depths", 1, true), "a group there that needs a priest: " .. tostring(c.text.text))
+	c.IsMouseOver = function() return false end
+	c:GetScript("OnUpdate")(c, 26) assert(not c.shown, "goes by itself")
+	tick() assert(not c.shown, "once per group")
+	-- the x keeps that dungeon quiet until we've left
+	grp("New Heal", 2, 2) tick() assert(c.shown, "a new one")
+	c.close:GetScript("OnClick")() grp("Third Heal", 2, 2) tick() assert(not c.shown, "closed: quiet here")
+	px = 0 tick() px = -7078 tick() assert(c.shown, "back again: may speak")
+	c.whisper:GetScript("OnClick")() assert(whispered == "Third Heal" and not c.shown, "Whisper")
+	-- spots a priest can't fill, a fight, the switch
+	B.nearReset() OpenGroup.listings = {} grp("Wants Mage", 3, 4, nil, { P.spot(4, "MAGE") })
+	tick() assert(not c.shown, "that spot isn't ours")
+	grp("Need Heal", 3, 2)
+	local ic = InCombatLockdown InCombatLockdown = function() return true end tick() assert(not c.shown, "not in a fight") InCombatLockdown = ic
+	OpenGroupDB.nearPopups = false tick() assert(not c.shown, "switched off") OpenGroupDB.nearPopups = nil
+	-- the quests first
+	local pk = OpenGroup_Quests.pickedUp
+	OpenGroup_Quests.pickedUp = function() return { missing = { {} }, have = 1 } end tick() assert(not c.shown, "quests still to get: nothing") OpenGroup_Quests.pickedUp = pk
+	tick() assert(c.shown, "else it shows")
+	OpenGroup.listings = {} tick() assert(not c.shown, "they delisted: gone")
+	-- listed on our own there: say so, once, and when we leave
+	toldN = {} OpenGroup.mine = { leader = "Ann A", seq = 1, cat = 2, acts = {30}, need = 2, title = "", note = "", size = 1 }
+	tick() tick(10) assert(#toldN == 1 and toldN[1] == "N1;230", "at the entrance: " .. table.concat(toldN, " "))
+	px = 0 tick(3) assert(toldN[2] == "N1;0", "left it")
+	-- we lead a group that needs damage: a mage at the entrance, a rogue next to us, a healer nobody asked for
+	B.nearReset() n = 3 OpenGroup.mine = { leader = "Ann A", seq = 1, cat = 2, acts = {30}, need = 4, title = "", note = "", size = 3 }
+	grp("Mage M", 1, 4, "MAGE") grp("Heal H", 1, 2, "PRIEST")
+	tick() assert(not c.shown, "listed, but who knows where")
+	OpenGroup.receive("N1;230", "Mage M") OpenGroup.receive("N1;230", "Heal H")
+	local ai = OpenGroup_AutoInvite.on OpenGroup_AutoInvite.on = true tick() assert(not c.shown, "auto invite is on it already") OpenGroup_AutoInvite.on = false
+	tick() assert(c.shown and c.title.text:find("Mage M", 1, true) and c.text.text:find("^A ranged damage dealer for Blackrock Depths, already at the entrance"), "a ranged dps there: " .. tostring(c.text.text))
+	local inv C_PartyInfo = { InviteUnit = function(x) inv = x end }
+	c.main:GetScript("OnClick")() assert(inv == "Mage M", "Invite")
+	grp("Rog R", 1, 4, "ROGUE")
+	UnitIsPlayer = function() return true end
+	local un = OpenGroup.unitName OpenGroup.unitName = function() return "Rog R" end B.nearSeen("nameplate1") OpenGroup.unitName = un
+	tick(30) assert(c.shown and c.text.text:find("melee damage dealer", 1, true) and c.text.text:find("right by you", 1, true), "one we can see: " .. tostring(c.text.text))
+	OpenGroup_AutoInvite.on = ai
+	B.nearReset()
+	assert(P.parse("N1;x") == nil and P.parse("N1;-4") == nil and select(2, P.parse("N1;0")).map == 0, "bad ones dropped")
+	OpenGroup.listings, OpenGroup.nearby, OpenGroup.remote, OpenGroup.mine = keep.L, keep.N, keep.R, keep.mine
+	UnitPosition, C_Map, CreateVector2D, GetNumGroupMembers, UnitClass, ChatFrame_SendTell, OpenGroup.channel.tell, IsInInstance, C_PartyInfo = keep.up, keep.mp, keep.v, keep.gm, keep.uc, keep.tell, keep.ctell, keep.inst, keep.pi
+	UnitIsPlayer = nil
+	print("near a dungeon ok")
+end
 -- matches while listed: once per person, one popup per 15 seconds, several at once batched, not in combat
 local Bm = OpenGroup_UI.browse
 local pops = {}
@@ -1099,6 +1555,106 @@ do
   end
   assert(picker and not stray, "no buttons inside submenus; Pick activities at the top level")
 end
+-- the game builds the menu while UI.lua loads, before the saved settings exist
+do
+  local saved, root, picked = OpenGroupDB, nil, 0
+  root = setmetatable({}, { __index = function(_, k) return function(_, _, isSelected)
+    if (k == "CreateRadio" or k == "CreateCheckbox") and type(isSelected) == "function" then isSelected() picked = picked + 1 end
+    return root end end })
+  OpenGroupDB = nil
+  local ok, err = pcall(OpenGroup_UI.browse.buildFilter, root)
+  OpenGroupDB = saved
+  assert(ok and picked > 0, "filter menu before the settings load: " .. tostring(err))
+end
 print("filter menu ok")
+
+-- no chat number: lines still go out, but not ones that came in from someone else
+do
+  local L, Nb = OpenGroup, OpenGroup_Nearby
+  local sv = { L.shard, L.send, GetChannelList, L.peers, math.random, Nb.chatClaims, Nb.feedKnown, L.remote, L.nearby, L.listings }
+  L.shard = function() return 0 end
+  GetChannelList = function() return 2, "Trade", false, 4, "LookingForGroup", false end
+  L.peers = { ["Abe A"] = { shard = 0, level = 60, seen = CLOCK, v = "0.6.4-dev17" } }
+  L.remote, L.nearby, L.listings = {}, {}, {}
+  Nb.feedTokensReset()
+  local out = {}
+  L.send = function(to, m) out[#out + 1] = { to = to, m = m } end
+  local function lines()
+    local ps = {}
+    for _, x in ipairs(out) do local k, d = OpenGroup_Proto.parse(x.m) if k == "T1" then ps[d.part] = d.piece end end
+    return ps[1] and OpenGroup_Proto.feedUnpack(table.concat(ps)) or {}
+  end
+  Nb.feedReport() out = {}
+  math.random = function(a, b) return b or a or 0.5 end   -- the longest wait
+  Nb.chatClaims = { ["Aaa A"] = CLOCK }                 -- a claim means nothing without a number
+  Nb.captureFeed("LookingForGroup", "Nn One", "LFM Strat need tank one", "MAGE")
+  Nb.captureFeed("LookingForGroup", "Nn Two", "LFM Strat need tank two", "MAGE")
+  assert(not Nb.feedReport() and #lines() == 0, "waits first")
+  -- the second one comes in from someone else, also without a number
+  local m = OpenGroup_Proto.feedPack("Abe A", 0, 77, { { leader = "Nn Two", age = 1, kind = "l", chan = 0, text = "LFM Strat need tank two" },
+    { leader = "Nn Three", age = 1, kind = "l", chan = 0, text = "LFM Strat need tank three" } })
+  for _, x in ipairs(m) do local _, d = OpenGroup_Proto.parse(x) L.onFeed("Abe A", d, x) end
+  Nb.feedFlush() out = {}
+  local three
+  for _, e in ipairs(Nb.feed) do if e.leader == "Nn Three" then three = e end end
+  assert(three and not three.mine, "a line without a number isn't taken for our own chat's")
+  assert(L.remote["Nn Three"], "and its group shows in Browse")
+  CLOCK = CLOCK + 25
+  assert(Nb.feedReport(), "then goes out")
+  local got = lines()
+  assert(#got == 1 and got[1].leader == "Nn One" and got[1].chan == 0, "only the one nobody passed on: " .. #got)
+  out = {} CLOCK = CLOCK + 25
+  assert(not Nb.feedReport() and #out == 0, "once")
+  L.shard, L.send, GetChannelList, L.peers, math.random, Nb.chatClaims, Nb.feedKnown, L.remote, L.nearby, L.listings = unpack(sv, 1, 10)
+end
+print("no chat number ok")
+-- layers: only what the game shows
+do
+  local L = OpenGroup
+  local sv = { UnitIsVisible, UnitPhaseReason, L.unitName, UnitIsPlayer, UnitExists, GetNumGroupMembers, UnitIsUnit, IsInInstance, UnitInParty, UnitFactionGroup }
+  local why, vis, inst = nil, true, false
+  UnitIsVisible = function() return vis end UnitPhaseReason = function() return why end
+  UnitIsPlayer = function() return true end UnitIsUnit = function(a, b) return a == b end
+  IsInInstance = function() return inst end UnitExists = function(u) return u == "party1" end
+  local gm = 0 GetNumGroupMembers = function() return gm end
+  L.unitName = function(u) if u == "player" then return "Ann A" end return "See S" end
+  L.forgetLayers()
+  assert(L.layerOf("See S") == nil, "nobody seen")
+  assert(L.sawUnit("nameplate1") and L.layerOf("See S-Realm") == "same", "seen")
+  CLOCK = CLOCK + 301 assert(L.layerOf("See S") == nil, "that was a while ago")
+  vis = false assert(not L.sawUnit("mouseover") and not L.layerOf("See S"), "a unit frame of someone far off")
+  vis = true inst = true assert(not L.sawUnit("mouseover"), "not in dungeons") inst = false
+  why = 0 assert(not L.sawUnit("mouseover"), "phased: no telling") why = nil
+  L.sawUnit("target") L.layerRoster() gm = 2 L.layerRoster() assert(not L.sawAt["See S"], "joining a group can move us")
+  why = 1 vis = false assert(L.layerOf("See S") == "other", "a party member elsewhere")
+  local tip = { GetUnit = function() return "See S", "party1" end, Show = function() end } local said
+  tip.AddLine = function(_, t) said = t end
+  local gt = GameTooltip GameTooltip = tip UnitInParty = function() return true end
+  assert(L.layerTip(tip) and said == "On another layer")
+  why, said = nil, nil assert(not L.layerTip(tip) and not said, "far away and no reason: nothing said")
+  vis = true L.layerTip(tip) assert(said == "On your layer")
+  issecretvalue = function(v) return v == 1 end why = 1 assert(L.layerOf("See S") == nil, "hidden by the game") issecretvalue = nil
+  GameTooltip = gt
+  UnitIsVisible, UnitPhaseReason, L.unitName, UnitIsPlayer, UnitExists, GetNumGroupMembers, UnitIsUnit, IsInInstance, UnitInParty, UnitFactionGroup = unpack(sv, 1, 10)
+  L.forgetLayers()
+end
+print("layers ok")
+
+do
+  local Nb = OpenGroup_Nearby
+  assert(not Nb.feedKeep("if a warlock wants to make gold selling summons i see no problem with that") and not Nb.feedKeep("they should implement the crafting order system from retail here"), "talk")
+  assert(Nb.feedKeep("LF mage water, will tip") and Nb.feedKeep("what a steal, WTS Thorium Bar 1g") and Nb.feedKeep("LF rogue for {i5759=Thorium Lockbox#2}"), "still trade")
+  local db, feed, bound = OpenGroupDB, Nb.feed, Nb.feedBound
+  Nb.feed, Nb.feedBound = {}, nil
+  OpenGroupDB = { feedHistV = 2, feedHist = {
+    { key = "a", leader = "A", kind = "l", chan = 4, got = CLOCK, group = true, text = "its such a weird phrase" },
+    { key = "b", leader = "B", kind = "l", chan = 4, got = CLOCK, group = true, text = "LF mage water, will tip" },
+    { key = "c", leader = "C", kind = "l", chan = 4, got = CLOCK, group = true, text = "LFG WSG" } } }
+  Nb.bindHistory()
+  assert(#Nb.feed == 2 and Nb.feed[1].group == false and Nb.feed[2].group == true and OpenGroupDB.feedHistV == 3, "saved lines looked at again")
+  OpenGroupDB, Nb.feed, Nb.feedBound = db, feed, bound
+  Nb.resetFeedIndex()
+end
+print("talk ok")
 print("smoke OK")
 ''')

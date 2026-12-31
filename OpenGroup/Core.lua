@@ -56,6 +56,66 @@ function L.unitName(unit)
 	return n
 end
 
+-- a chat number for the player to read; the game only shows it in some places (see L.shard),
+-- so without one it's just where the row came from
+function L.chanText(n) return (tonumber(n) or 0) > 0 and (L.CHAN .. " " .. n) or "OpenGroup" end
+
+-- Layers. The game doesn't say which one we're on, and Forever scrambles NPC IDs so addons can't
+-- work it out. What it does show: a player we can see is on ours, and for party members it says
+-- when they're on another one. L.layerOf: "same", "other", or nil when there's no telling.
+L.sawAt = {}                    -- [name] = time we saw them in the world
+local SAW_KEEP = 300
+local function plain(v) if issecretvalue and issecretvalue(v) then return nil end return v end
+-- a unit we can see (or a party member the game says is elsewhere)
+function L.unitLayer(unit)
+	if not UnitIsVisible or (IsInInstance and IsInInstance()) then return nil end
+	if UnitPhaseReason then
+		local ok, why = pcall(UnitPhaseReason, unit)
+		if not ok or (issecretvalue and issecretvalue(why)) then return nil end
+		if why ~= nil then return why == (Enum and Enum.PhaseReason and Enum.PhaseReason.Sharding or 1) and "other" or nil end
+	end
+	local ok, seen = pcall(UnitIsVisible, unit)
+	seen = ok and plain(seen)
+	return (seen == true or seen == 1) and "same" or nil
+end
+function L.sawUnit(unit)
+	local ok, player = pcall(UnitIsPlayer, unit)
+	if not ok or not plain(player) then return false end
+	if UnitIsUnit and plain(UnitIsUnit(unit, "player")) then return false end
+	if L.unitLayer(unit) ~= "same" then return false end
+	local name = L.unitName(unit)
+	if not name or (canaccessvalue and not canaccessvalue(name)) then return false end
+	name = L.short(name)
+	local had = L.sawAt[name]
+	L.sawAt[name] = now()
+	-- redraw when it's news about someone listed
+	if (not had or now() - had >= SAW_KEEP) and (L.listings[name] or L.nearby[name] or (L.remote and L.remote[name])) and L.onChange then pcall(L.onChange) end
+	return true
+end
+-- we may have moved to another layer: what we saw before no longer counts
+function L.forgetLayers()
+	for k in pairs(L.sawAt) do L.sawAt[k] = nil end
+end
+local layerSize
+function L.layerRoster()
+	local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+	if layerSize and n ~= layerSize then L.forgetLayers() end
+	layerSize = n
+end
+function L.layerOf(name)
+	name = L.short(name)
+	if UnitExists and GetNumGroupMembers and GetNumGroupMembers() > 1 then
+		for i = 1, 4 do
+			local u = "party" .. i
+			if plain(UnitExists(u)) and L.short(L.unitName(u)) == name then return L.unitLayer(u) end
+		end
+	end
+	local at = L.sawAt[name]
+	if at and now() - at < SAW_KEEP then return "same" end
+	if at then L.sawAt[name] = nil end
+	return nil
+end
+
 function L.me() return L.unitName("player") end
 
 -- Is this name us? /who and addon senders may add "-Realm" to our own name.
@@ -129,6 +189,7 @@ function L.checkShard()
 	local old = L.lastShard
 	L.lastShard = n
 	if old and old > 0 then
+		L.forgetLayers()
 		L.shardChanges = (L.shardChanges or 0) + 1
 		if now() - shardToldAt >= 30 then
 			shardToldAt = now()
@@ -174,8 +235,26 @@ function L.send(target, msg, low)
 	q[#q + 1] = { target, msg }
 end
 
+-- a message for the hidden channel (Channel.lua): one send reaches everyone there, so it goes ahead
+-- of the whispers. i: a channel name being tried, else the one in use
+local onChannel, CHANNEL_WAITS = {}, 5
+function L.sendChannel(msg, i)
+	if #onChannel < 40 then onChannel[#onChannel + 1] = { msg = msg, i = i, waits = 0 } end
+end
+
 local function pump()
 	tokens = math.min(8, tokens + 0.25)
+	while tokens >= 1 and #onChannel > 0 do
+		local item = onChannel[1]
+		tokens = tokens - 1
+		if L.channel.transmit(item.msg, item.i) == "wait" and item.waits < CHANNEL_WAITS then
+			-- the game wants us to slow down: this one again in 2 seconds
+			item.waits, tokens = item.waits + 1, -1
+			break
+		end
+		table.remove(onChannel, 1)
+		L.channel.gone(item.msg)
+	end
 	while tokens >= 1 and (#queue > 0 or #slow > 0) do
 		local item = table.remove(#queue > 0 and queue or slow, 1)
 		tokens = tokens - 1
@@ -191,7 +270,8 @@ local function pump()
 	end
 end
 
-function L.queued() return #queue + #slow end
+L.pump = pump
+function L.queued() return #queue + #slow + #onChannel end
 
 -- --------------------------------------------------------------------------------------------
 -- peers and listings
@@ -385,6 +465,8 @@ local function store(l, via)
 	if L.onChange then L.onChange() end
 end
 
+L.store = store
+
 local function relay(l, sender)
 	if l.hops >= P.MAX_HOPS then return end
 	local copy = {}
@@ -432,6 +514,7 @@ function L.receive(msg, sender)
 		if L.mine then L.send(sender, P.listing(L.mineForSend())) end
 		sendKnown(sender, 5)
 		sharePeers(sender, d.shard)
+		if L.onHello then pcall(L.onHello, sender, d.shard) end
 		if isNew and L.onPeer then L.onPeer(sender) end
 	elseif kind == "A1" then
 		local isNew = L.peers[sender] == nil
@@ -485,6 +568,8 @@ function L.receive(msg, sender)
 		if L.onChatDigest then pcall(L.onChatDigest, sender, d) end
 	elseif kind == "R1" then
 		if L.onReporter then pcall(L.onReporter, sender, d) end
+	elseif kind == "N1" then
+		if L.onAtDungeon then pcall(L.onAtDungeon, sender, d) end
 	elseif kind == "J1" then
 		if L.onJoinRequest then pcall(L.onJoinRequest, sender, d) end
 	elseif kind == "I1" then
@@ -565,13 +650,22 @@ function L.setSpots(spots)
 	if L.onChange then L.onChange() end
 end
 
+-- how many players a listing goes to at once: everyone heard on the channel, and the round's whispers
+function L.reach()
+	local ch, others = 0, 0
+	for name in pairs(L.live()) do if L.channel and L.channel.hears(name) then ch = ch + 1 else others = others + 1 end end
+	return ch + math.min(ANNOUNCE_PEERS, others)
+end
+
 function L.announce()
 	if not L.mine then return end
+	local msg = P.listing(L.mineForSend())
+	-- once on the hidden channel, and a whisper to players who aren't on it
+	local ch = L.channel and L.channel.tellListing(msg)
 	local names = {}
-	for name in pairs(L.live()) do names[#names + 1] = name end
+	for name in pairs(L.live()) do if not (ch and L.channel.hears(name)) then names[#names + 1] = name end end
 	table.sort(names)
 	if #names == 0 then return end
-	local msg = P.listing(L.mineForSend())
 	for i = 1, math.min(ANNOUNCE_PEERS, #names) do
 		announceAt = (announceAt - 1) % #names + 1
 		L.send(names[announceAt], msg)
@@ -604,7 +698,7 @@ function L.post(title, note, need, cat, acts, price, quest, spots)
 	if L.onListed then L.onListed(first) end
 	L.announce()
 	if first then
-		L.print(("listed \"%s\" to %d OpenGroup users (" .. L.CHAN .. " %d)."):format(L.titleOf(L.mine), math.min(ANNOUNCE_PEERS, L.count(L.peers)), L.shard()))
+		L.print(("listed \"%s\" to %d OpenGroup users."):format(L.titleOf(L.mine), L.reach()))
 	end
 	if L.onChange then L.onChange() end
 	return true
@@ -615,7 +709,8 @@ function L.delist()
 	OpenGroupDB.seq = (OpenGroupDB.seq or 0) + 1
 	local msg = P.unlist(L.me(), OpenGroupDB.seq)
 	-- the newest 40 hear it from us; relays carry it on, and it expires everywhere in 5 minutes anyway
-	for _, name in ipairs(L.recent(40, true)) do L.send(name, msg) end
+	local ch = L.channel and L.channel.tell(msg)
+	for _, name in ipairs(L.recent(40, true)) do if not (ch and L.channel.hears(name)) then L.send(name, msg) end end
 	L.mine = nil
 	L.print("delisted.")
 	if L.onDelisted then L.onDelisted() end
@@ -803,9 +898,11 @@ f:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4, ...)
 	end
 	if ev == "GROUP_ROSTER_UPDATE" then
 		L.seedGroup()
+		L.layerRoster()
 		checkSoon()
 		return
 	elseif ev == "ZONE_CHANGED_NEW_AREA" or ev == "PLAYER_ENTERING_WORLD" or ev == "CHANNEL_UI_UPDATE" then
+		if ev ~= "CHANNEL_UI_UPDATE" then L.forgetLayers() end
 		checkSoon()
 		return
 	elseif ev == "CHAT_MSG_WHISPER" or ev == "CHAT_MSG_WHISPER_INFORM" then
@@ -867,7 +964,7 @@ function L.rowOf(l, myShard, prefer)
 	local A, Q = OpenGroup_Activities, OpenGroup_Quests
 	local r = { l = l, leader = l.leader or "?", class = l.class, level = l.level or 0, size = l.size or 1,
 		need = l.need or 0, spots = l.spots, members = l.members, note = l.note or "", got = l.got or 0, shard = l.shard or 0, cat = l.cat or 0 }
-	r.where = l.src == "finder" and "finder" or l.src == "chat" and "chat" or (l.shard == myShard and "mine" or "other")
+	r.where = l.src == "finder" and "finder" or l.src == "chat" and "chat" or ((l.shard or 0) > 0 and l.shard == myShard and "mine" or "other")
 	-- another shard's Group Finder group or LFG post, passed on by an OpenGroup player there
 	r.remote = l.src == "remote" or l.src == "remotechat"
 	r.gf, r.chatPost = l.src == "remote", l.src == "remotechat"
@@ -1021,7 +1118,7 @@ function L.groupRows(rows, by)
 		if by == "act" then key, text = r.groupKey, r.groupName
 		else
 			key = r.where == "other" and ("s" .. r.shard) or r.where
-			text = r.where == "other" and (L.CHAN .. " " .. r.shard) or r.where == "mine" and "Your server" or r.where == "finder" and "Group Finder" or "LFG chat"
+			text = r.where == "other" and L.chanText(r.shard) or r.where == "mine" and "Your server" or r.where == "finder" and "Group Finder" or "LFG chat"
 		end
 		local g = index[key]
 		if not g then
@@ -1451,10 +1548,30 @@ function L.whoQuery(q)
 	return table.concat(parts, " ")
 end
 
+function L.layerTip(tip)
+	if tip ~= GameTooltip or not tip.GetUnit then return false end
+	local _, unit = tip:GetUnit()
+	unit = plain(unit)
+	if type(unit) ~= "string" or not plain(UnitInParty(unit)) or plain(UnitIsUnit(unit, "player")) then return false end
+	local where = L.unitLayer(unit)
+	if not where then return false end
+	if where == "other" then tip:AddLine("On another layer", 1, 0.65, 0.2) else tip:AddLine("On your layer", 0.4, 0.85, 0.4) end
+	tip:Show()
+	return true
+end
+
 -- players around you (L.noteNearby, L.nearTick above)
 if CreateFrame then
 	local nf = CreateFrame("Frame")
-	for _, ev in ipairs({ "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED" }) do pcall(nf.RegisterEvent, nf, ev) end
-	nf:SetScript("OnEvent", function(_, ev, unit) pcall(L.noteNearby, ev == "UPDATE_MOUSEOVER_UNIT" and "mouseover" or unit) end)
+	for _, ev in ipairs({ "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "PLAYER_TARGET_CHANGED" }) do pcall(nf.RegisterEvent, nf, ev) end
+	nf:SetScript("OnEvent", function(_, ev, unit)
+		unit = ev == "UPDATE_MOUSEOVER_UNIT" and "mouseover" or ev == "PLAYER_TARGET_CHANGED" and "target" or unit
+		pcall(L.sawUnit, unit)
+		if ev ~= "PLAYER_TARGET_CHANGED" then pcall(L.noteNearby, unit) end
+	end)
+	-- pointing at a party member: whether they're on our layer, when the game says
+	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+		pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Unit, function(tip) pcall(L.layerTip, tip) end)
+	end
 end
 

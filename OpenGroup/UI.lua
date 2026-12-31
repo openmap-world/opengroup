@@ -22,14 +22,15 @@ local function coins(copper)
 end
 local GOLD, GREY, GREEN, WHITE = W.GOLD, W.GREY, W.GREEN, W.WHITE
 
-local WIDTH, HEIGHT = 540, 640
+local WIDTH, HEIGHT = 600, 660
 local ROW_H, HEAD_H = 46, 30
 local COMPACT_ROW_H, COMPACT_HEAD_H = 24, 26
 local ROLES = { P.TANK, P.HEALER, P.DAMAGE }
 
 local function has(bits, b) return (bits or 0) % (b * 2) >= b end
 local function ago(sec) sec = math.max(0, sec) return sec < 60 and (sec .. "s") or (math.floor(sec / 60) .. "m") end
-local function db() return OpenGroupDB end
+-- (the game builds the Filter menu once while this file loads, before the saved settings exist)
+local function db() return OpenGroupDB or {} end
 -- the roles we play: our solo listing's, else the ones last picked for a solo listing (0 = let
 -- our class decide)
 local function myRoles()
@@ -92,6 +93,7 @@ grip:SetScript("OnMouseUp", function()
 	win.sizing = nil
 	-- lay out once at the new size (not on every pixel of the drag)
 	if win.afterSizing then win.afterSizing() end
+	if db().tab == "chat" and L.onChange then L.onChange() end   -- its cards wrap to the width
 	local w, h = win:GetSize()
 	if w and h then db().size = { math.floor(w + 0.5), math.floor(h + 0.5) } end
 	savePlace()
@@ -207,8 +209,8 @@ end
 -- BROWSE
 
 local browse = page("browse")
-browse.headerH = 38
-browse.header:SetHeight(38)
+browse.headerH = 66
+browse.header:SetHeight(66)
 local filterCat = nil         -- category id, nil = all
 local filterActs = {}         -- [activityID] = true
 local selected = nil          -- leader name of the selected row
@@ -219,12 +221,19 @@ local asked = {}              -- [leader] = true
 -- filtered to, else dungeons and the rest in turn), and it asks the OpenGroup players you know
 -- what's listed. Reads "Search Group Finder" while its results are missing or old.
 local refreshBtn = CreateFrame("Button", nil, browse.header, "UIPanelButtonTemplate")
-refreshBtn:SetSize(132, 22)
+refreshBtn:SetSize(156, 24)
 refreshBtn:SetText("Search Group Finder")
+-- (the search is the first thing the click does: the game only takes it straight from one)
 function browse.searchClick()
-	L.askAll()
 	-- one click-only call per click: the Group Finder search, else (too soon) a /who
-	L.scan.auto(true, true, true, filterCat)
+	-- picked activities: search for exactly those (one category a search: the first one's)
+	local cat, acts = filterCat, nil
+	for _, id in ipairs(browse.pickedActivities()) do
+		local i = A.get(id)
+		if i and i.cat and (cat == nil or i.cat == cat) then cat = i.cat acts = acts or {} acts[#acts + 1] = id end
+	end
+	L.scan.auto(true, true, true, cat, acts)
+	L.askAll()
 	L.onChange()
 	W.sound("U_CHAT_SCROLL_BUTTON")
 end
@@ -237,17 +246,17 @@ refreshBtn:SetScript("OnEnter", function(self)
 end)
 refreshBtn:SetScript("OnLeave", GameTooltip_Hide)
 
--- one row, like the game's crafting window: a search box, a Filter button (with a red X while any
--- filter is set), and Refresh. The Filter menu holds Category, Activity, Where, Group by, All
--- levels and Compact.
+-- two rows: the search box and Search Group Finder; under them the switches people use most (groups or
+-- players, your level or all, rows or cards) and the Filter menu for the rest, with a red X while any
+-- of its filters is set.
 browse.WHERE = { { "all", "All" }, { "other", "Other servers" }, { "mine", "Your server" }, { "finder", "Group Finder" }, { "chat", "LFG chat" }, { "og", "OpenGroup players" } }
 browse.GROUPS = { { "act", "Activity" }, { "shard", "Server" }, { "off", "Off" } }
 browse.search = ""
-browse.HEADER_H = 38
+browse.HEADER_H = 66
 
 function browse.filtersActive()
 	local d = db() or {}
-	return filterCat ~= nil or next(filterActs) ~= nil or (d.where or "all") ~= "all" or d.allLevels == true or (d.showKind ~= nil)
+	return filterCat ~= nil or next(filterActs) ~= nil or (d.where or "all") ~= "all"
 end
 -- a section header clicked: only that activity (again: all of them); shift: add it to the ones shown
 function browse.pickActivity(id, add)
@@ -291,7 +300,7 @@ function browse.setShow(kind)
 end
 function browse.resetFilters()
 	filterCat, filterActs = nil, {}
-	db().where, db().allLevels, db().showKind = "all", false, nil
+	db().where = "all"
 	W.sound("IG_MAINMENU_OPTION_CHECKBOX_OFF")
 	L.onChange()
 end
@@ -326,10 +335,6 @@ function browse.buildFilter(root)
 	end
 	if root.CreateButton then
 		root:CreateButton("Pick activities (press and drag)...", function() if browse.openActivityPicker then browse.openActivityPicker() end end)
-	end
-	local sk = section("Show")
-	for _, o in ipairs({ { nil, "Groups and players" }, { "groups", "Groups only" }, { "players", "Players looking for a group" } }) do
-		sk:CreateRadio(o[2], function() return db().showKind == o[1] end, function() browse.setShow(o[1]) end)
 	end
 	local w = section("Where")
 	for _, o in ipairs(browse.WHERE) do
@@ -367,14 +372,13 @@ function browse.buildFilter(root)
 		g:CreateRadio(o[2], function() return (db().groupBy or "act") == o[1] end, function() db().groupBy = o[1] collapsed = {} L.onChange() end)
 	end
 	if root.CreateDivider then root:CreateDivider() end
-	root:CreateCheckbox("All levels", function() return db().allLevels == true end, function() db().allLevels = not db().allLevels L.onChange() end)
 	root:CreateCheckbox("Compact rows", function() return db().compact == true end, function() db().compact = not db().compact L.onChange() end)
 end
 
 local searchBox = CreateFrame("EditBox", nil, browse.header, "SearchBoxTemplate")
 searchBox:SetHeight(22)
 searchBox:SetAutoFocus(false)
-if searchBox.Instructions then searchBox.Instructions:SetText("Search names, activities or notes, or shift-click a quest") end
+W.hint(searchBox, "Search a dungeon, player or note")
 searchBox:HookScript("OnTextChanged", function(self)
 	local t = (self:GetText() or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
 	if t ~= browse.search then browse.search = t L.onChange() end
@@ -408,10 +412,10 @@ end
 browse.filterBtn = filterBtn
 
 refreshBtn:ClearAllPoints()
-refreshBtn:SetPoint("TOPRIGHT", -2, -4)
-filterBtn:SetPoint("RIGHT", refreshBtn, "LEFT", -8, 0)
-searchBox:SetPoint("LEFT", browse.header, "TOPLEFT", 8, -19)
-searchBox:SetPoint("RIGHT", filterBtn, "LEFT", -12, 0)
+refreshBtn:SetPoint("TOPRIGHT", -2, -6)
+filterBtn:SetPoint("TOPRIGHT", -2, -37)
+searchBox:SetPoint("LEFT", browse.header, "TOPLEFT", 12, -18)
+searchBox:SetPoint("RIGHT", refreshBtn, "LEFT", -10, 0)
 
 -- shift-clicked quest: only people on it
 local questFilter = nil
@@ -421,9 +425,13 @@ chip:Hide()
 
 -- the activities picked (a section header clicked, or the Filter menu), with an x to clear them
 browse.actLine = CreateFrame("Frame", nil, browse.content)
-browse.actLine:SetHeight(20)
+browse.actLine:SetHeight(26)
+browse.actLine.bg = browse.actLine:CreateTexture(nil, "BACKGROUND")
+browse.actLine.bg:SetAllPoints()
+W.gradient(browse.actLine.bg, 0.3, 0.22, 0.08, 0.95, 0.16, 0.11, 0.05, 0.95)
+W.edge(browse.actLine, 0.62, 0.48, 0.22, 1)
 browse.actLine.text = browse.actLine:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-browse.actLine.text:SetPoint("LEFT", 0, 0)
+browse.actLine.text:SetPoint("LEFT", 8, 0)
 browse.actLine.text:SetPoint("RIGHT", -26, 0)
 browse.actLine.text:SetJustifyH("LEFT")
 browse.actLine.text:SetWordWrap(false)
@@ -561,6 +569,31 @@ emptySearch:SetText("Search Group Finder")
 emptySearch:SetScript("OnClick", function() browse.searchClick() end)
 emptySearch:Hide()
 browse.emptySearch = emptySearch
+-- and the /who that finds OpenGroup players on every server (the same as Settings' Find players)
+local emptyWho = CreateFrame("Button", nil, browse.content, "UIPanelButtonTemplate")
+emptyWho:SetSize(170, 26)
+emptyWho:SetText("Find OpenGroup players")
+emptyWho:SetScript("OnClick", function() L.scan.click() end)
+emptyWho:SetScript("OnEnter", function(self)
+	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+	GameTooltip:SetText(self:GetText())
+	GameTooltip:AddLine("Runs one /who, which sees players on every server, and says a hidden hello to the names it finds. Only OpenGroup players answer. Each click asks the next level range.", 1, 1, 1, true)
+	if L.scan.status then GameTooltip:AddLine(L.scan.status, 1, .82, 0, true) end
+	GameTooltip:Show()
+end)
+emptyWho:SetScript("OnLeave", GameTooltip_Hide)
+emptyWho:Hide()
+browse.emptyWho = emptyWho
+-- with a dungeon picked: make the group yourself
+browse.emptyMake = CreateFrame("Button", nil, browse.content, "UIPanelButtonTemplate")
+browse.emptyMake:SetSize(170, 26)
+browse.emptyMake:SetText("Make a group")
+browse.emptyMake:SetScript("OnClick", function()
+	local acts = browse.pickedActivities()
+	local i = acts[1] and A.get(acts[1])
+	if i then browse.needMake({ acts = acts, quests = {}, cat = i.cat }) end
+end)
+browse.emptyMake:Hide()
 local empty = browse.content:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 empty:SetPoint("CENTER", 0, 20)
 empty:SetWidth(400)
@@ -774,11 +807,14 @@ local function buildRow(row)
 		GameTooltip:AddLine(" ")
 		GameTooltip:AddLine(("%s%s|r%s"):format(W.classColor(l.class), L.short(l.leader), l.level > 0 and ("  level " .. l.level) or ""))
 		GameTooltip:AddLine(("%s   |   %s"):format(OpenGroup_Nearby.whereTip(l.shard), l.size <= 1 and "solo" or l.sizeGuess and "a group" or (l.size .. " in group")), .8, .8, .8)
-		if l.src == "remote" then GameTooltip:AddLine(("Seen in the Group Finder on " .. L.CHAN .. " %d by %s, %s ago"):format(l.shard, l.reporter or "?", ago(time() - (l.got or time()))), .5, .5, .5, true)
-		elseif l.src == "remotechat" then GameTooltip:AddLine(("Posted in LookingForGroup on " .. L.CHAN .. " %d, passed on by %s, %s ago"):format(l.shard, l.reporter or "?", ago(time() - (l.got or time()))), .5, .5, .5, true)
+		if l.src == "remote" then GameTooltip:AddLine(("Seen in the Group Finder%s by %s, %s ago"):format((l.shard or 0) > 0 and (" on " .. L.chanText(l.shard)) or "", l.reporter or "?", ago(time() - (l.got or time()))), .5, .5, .5, true)
+		elseif l.src == "remotechat" then GameTooltip:AddLine(("Posted in LookingForGroup%s, passed on by %s, %s ago"):format((l.shard or 0) > 0 and (" on " .. L.CHAN .. " " .. l.shard) or "", l.reporter or "?", ago(time() - (l.got or time()))), .5, .5, .5, true)
 		elseif l.src == "finder" then GameTooltip:AddLine("Listed in the game's Group Finder (your server only)", .5, .5, .5)
 		elseif l.src == "chat" then GameTooltip:AddLine(("Posted in %s chat (your server only)"):format(l.chan or "a"), .5, .5, .5)
 		else GameTooltip:AddLine(l.hops == 0 and "Heard from them directly" or ("Passed on by %s"):format(L.short(l.via)), .5, .5, .5) end
+		local layer = L.layerOf(l.leader)
+		if layer == "same" then GameTooltip:AddLine("On your layer: you saw them in the last few minutes.", .4, .85, .4, true)
+		elseif layer == "other" then GameTooltip:AddLine("On another layer.", 1, .65, .2) end
 		if l.unconfirmed then GameTooltip:AddLine("Not confirmed by the leader yet. OpenGroup is checking with them.", 1, .6, .2, true) end
 		if r and r.dim then GameTooltip:AddLine(l.size >= 5 and "This group is full." or "Doesn't need your role.", 1, .5, .3) end
 		GameTooltip:AddLine(l.size > 1 and "Double-click to ask to join." or "Double-click to invite.", 0, 1, 0)
@@ -960,7 +996,9 @@ local function fillRow(row, d)
 	row.shard:SetText((r.where == "finder" and (GREY .. "Group Finder|r") or r.where == "chat" and (GREY .. (l.chan or "LFG chat") .. "|r")
 		or r.where == "mine" and (GREY .. "Your server|r") or (GOLD .. OpenGroup_Nearby.whereText(l.shard) .. "|r"))
 		.. (r.gf and (GREY .. " GF|r") or ""))
-	if r.chatPost then row.shard:SetText(GOLD .. "LFG " .. l.shard .. "|r") end
+	if r.chatPost then row.shard:SetText(GOLD .. "LFG" .. ((l.shard or 0) > 0 and (" " .. l.shard) or " chat") .. "|r") end
+	local layer = L.layerOf(l.leader)
+	if layer then row.shard:SetText(layer == "same" and (GREEN .. "Your layer|r") or "|cffffa633Other layer|r") end
 	-- Group: up to five slots. Members first (the leader, then the others: class icon with a role
 	-- badge, "?" where we don't know who), then the open spots (the role wanted, with a green +),
 	-- then any other free places (dim). A solo player: one slot and "solo". Raids: "12/40".
@@ -1077,7 +1115,9 @@ local actBtn = CreateFrame("Button", nil, browse.footer, "UIPanelButtonTemplate"
 actBtn:SetSize(150, 24)
 actBtn:SetPoint("RIGHT", 0, 0)
 local countText = browse.footer:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-countText:SetPoint("CENTER")
+countText:SetPoint("LEFT", sendBtn, "RIGHT", 8, 0)
+countText:SetPoint("RIGHT", actBtn, "LEFT", -8, 0)
+countText:SetWordWrap(false)
 
 local function selectedListing() return selected and (L.listings[selected] or L.nearby[selected] or (L.remote and L.remote[selected])) end
 
@@ -1119,7 +1159,7 @@ function browse.primary()
 		if not ok then openWhisper(l.leader, text) end
 		asked[l.leader] = true
 	elseif l.size > 1 then
-		local text = ("Hi! Inv please for %s (OpenGroup, " .. L.CHAN .. " %d)"):format(listingTitle(l), L.shard())
+		local text = ("Hi! Inv please for %s (OpenGroup%s)"):format(listingTitle(l), L.shard() > 0 and (", " .. L.chanText(L.shard())) or "")
 		if l.src then
 			-- they may not have OpenGroup, and they're on our shard anyway
 			local what = (#(l.acts or {}) > 0) and listingTitle(l) or "your group"
@@ -1167,6 +1207,7 @@ function browse.personItems(name, l)
 	if l and (l.size or 1) > 1 and (l.size or 1) < 5 and l.cat ~= P.SUMMON_CAT and not isBGQ(l.cat) then
 		add("ask", "Ask to Join", function() selected = l.leader browse.primary() end)
 	end
+	if l and browse.entranceOf and browse.entranceOf(l.acts) then add("map", "Show on map", function() browse.showOnMap(l.acts) end) end
 	add("open", "Open in Whispers", function() if browse.openWhisper then browse.openWhisper(name) end end)
 	add("friend", "Add friend", function()
 		if C_FriendList and C_FriendList.AddFriend then C_FriendList.AddFriend(name) elseif AddFriend then AddFriend(name) end
@@ -1309,17 +1350,28 @@ function browse.refresh()
 	elseif questFilter then
 		empty:SetText("Nobody is listed for this quest yet.\n\nList yourself and anyone on any server who picks it will find you.")
 		empty:Show()
-	elseif outside > 0 then empty:SetText(("Nothing at your level right now. %d %s outside it: tick All levels to see them."):format(outside, outside == 1 and "listing is" or "listings are")) empty:Show()
+	elseif next(filterActs) then
+		-- what was picked, by name, and whether the Group Finder is still being asked
+		local ids = browse.pickedActivities()
+		local what = #ids == 1 and A.name(ids[1]) or "these dungeons"
+		local Nb = OpenGroup_Nearby
+		if Nb and Nb.searching() then empty:SetText(("%sSearching for %s groups...|r"):format(GOLD, #ids == 1 and what or "matching"))
+		elseif Nb and not Nb.stale(ids) then empty:SetText(("%sNo groups for %s right now|r\n\nNothing in the Group Finder and nobody on OpenGroup. Make one and they can find you."):format(GOLD, what))
+		else empty:SetText(("%sNo groups for %s yet|r\n\nThe Group Finder hasn't been searched for it. Click %sSearch Group Finder|r."):format(GOLD, what, GOLD)) end
+		empty:Show()
+	elseif outside > 0 then empty:SetText(("Nothing at your level right now. %d %s outside it: click %sAll levels|r above to see them."):format(outside, outside == 1 and "listing is" or "listings are", GOLD)) empty:Show()
 	elseif total > 0 then empty:SetText("No groups match your filters.") empty:Show()
 	elseif peers == 0 then
-		empty:SetText("No OpenGroup players found yet.\n\nOpenGroup looks for them as you use it (friends, guild, group, " ..
-			"whispers, players around you). Settings' " .. GOLD .. "Search now|r runs a /who for more. Anything they list, on any server, shows up here.")
+		empty:SetText(GOLD .. "No OpenGroup players found yet|r\n\nOpenGroup looks for them as you use it (friends, guild, group, " ..
+			"whispers, players around you). " .. GOLD .. "Find OpenGroup players|r looks for more on every server. Anything they list shows up here.")
 		empty:Show()
 	else
-		empty:SetText(("Nobody is listed right now.\n\n%d OpenGroup %s known. List your own group in the %sList a group|r tab."):format(peers, peers == 1 and "player" or "players", GOLD))
+		empty:SetText(("%sNobody is listed right now|r\n\nBe the first: open %sList a group|r on the right. %d OpenGroup %s will see it."):format(GOLD, GOLD, peers, peers == 1 and "player" or "players"))
 		empty:Show()
 	end
-	local shardText = "You're on " .. L.CHAN .. " " .. GOLD .. (myShard > 0 and myShard or "?") .. "|r"
+	local shardText
+	if myShard > 0 then shardText = "You're on " .. L.CHAN .. " " .. GOLD .. myShard .. "|r"
+	else shardText = ("%d OpenGroup %s known"):format(peers, peers == 1 and "player" or "players") end
 	if total == 0 then countText:SetText(shardText)
 	elseif outside > 0 then countText:SetText(("%s   %d shown, %d outside your level"):format(shardText, shown, outside))
 	else countText:SetText(shardText .. "   " .. shown .. " of " .. total) end
@@ -1336,17 +1388,19 @@ function browse.refresh()
 	local promptQ = not questFilter and browse.questPrompt or nil
 	qcard:SetShown(questFilter ~= nil or promptQ ~= nil)
 	local top = (questFilter or promptQ) and -92 or -4
+	-- what your quests need a group for, when no quest card is up and no activity is picked
+	if browse.paintNeeds then top = top - browse.paintNeeds(questFilter ~= nil or promptQ ~= nil or next(filterActs) ~= nil) end
 	-- "Only Blackmaw Hold, Blackrock Depths  x": the activities picked, above the list
 	local picked = browse.pickedActivities()
 	browse.actLine:SetShown(#picked > 0)
 	if #picked > 0 then
 		local names = {}
 		for _, id in ipairs(picked) do names[#names + 1] = A.name(id) or ("activity " .. id) end
-		browse.actLine.text:SetText(GOLD .. "Only|r " .. table.concat(names, ", "))
+		browse.actLine.text:SetText(GOLD .. "Showing only:|r " .. table.concat(names, ", "))
 		browse.actLine:ClearAllPoints()
-		browse.actLine:SetPoint("TOPLEFT", 10, top)
+		browse.actLine:SetPoint("TOPLEFT", 6, top)
 		browse.actLine:SetPoint("RIGHT", box, "RIGHT", 0, 0)
-		top = top - 22
+		top = top - 30
 	end
 	browse.colHead:ClearAllPoints()
 	browse.colHead:SetPoint("TOPLEFT", 6, top)
@@ -1384,12 +1438,19 @@ function browse.refresh()
 	emptyArt:SetShown(empty:IsShown())
 	-- Group Finder results missing or old: say Search, and offer it in an empty list
 	local Nb = OpenGroup_Nearby
-	local stale = Nb and Nb.stale() or false
+	local stale = Nb and not Nb.searching() and Nb.stale(picked) or false
 	refreshBtn:SetText(stale and "Search Group Finder" or "Refresh")
 	local wantsFinder = d0.where == "all" or d0.where == "finder" or d0.where == "mine"
 	browse.emptySearch:ClearAllPoints()
 	browse.emptySearch:SetPoint("TOP", empty, "BOTTOM", 0, -14)
 	browse.emptySearch:SetShown(empty:IsShown() and stale and wantsFinder and not questFilter)
+	browse.emptyWho:ClearAllPoints()
+	browse.emptyWho:SetPoint("TOP", browse.emptySearch:IsShown() and browse.emptySearch or empty, "BOTTOM", 0, browse.emptySearch:IsShown() and -6 or -14)
+	browse.emptyWho:SetShown(empty:IsShown() and total == 0 and not questFilter and #picked == 0)
+	browse.emptyMake:ClearAllPoints()
+	browse.emptyMake:SetPoint("TOP", browse.emptySearch:IsShown() and browse.emptySearch or empty, "BOTTOM", 0, browse.emptySearch:IsShown() and -6 or -14)
+	browse.emptyMake:SetShown(empty:IsShown() and #picked > 0 and not questFilter and not L.mine)
+	if browse.paintSwitches then browse.paintSwitches() end
 	browse.ready = true
 end
 -- the columns follow the list's width (the window can be resized)
@@ -1431,6 +1492,10 @@ list.bodyBottom = 64
 local draft = { cat = nil, acts = {}, need = 0, note = "", title = "", quest = nil, mode = "quests", dest = "", gold = 0, silver = 0, bgMode = "group" }
 local function isWarlock() return select(2, UnitClass("player")) == "WARLOCK" end
 local function catKind(c) return c and (c.summon and "summon" or W.kindOf(c.name)) or "custom" end
+
+-- a category you describe in your own words: no activities, or Custom's single one, which is only
+-- called "Custom" and says nothing
+function list.freeText(c) return not c or not c.summon and (#c.acts == 0 or (catKind(c) == "custom" and #c.acts == 1)) end
 
 local step2 -- the category page, built below
 -- header: the role buttons
@@ -1823,6 +1888,9 @@ local function paintRoles()
 	local c = draft.cat and A.category(draft.cat)
 	local bgqMode = step2 and step2:IsShown() and catKind(c) == "battle" and draft.bgMode ~= "group"
 	local summonMode = (step2 and step2:IsShown() and c and c.summon) or bgqMode
+	-- the game's finder has no room for your own words: a bare "Custom" there helps nobody
+	local own = step2 and step2:IsShown() and list.freeText(c) or false
+	lfgPost:SetShown(not own) lfgPostLabel:SetShown(not own)
 	for _, b in pairs(roleButtons) do b:SetAlpha(summonMode and 0.25 or 1) b:EnableMouse(not summonMode) b.check:EnableMouse(not summonMode) end
 	if bgqMode then
 		roleTitle:SetText(draft.bgMode == "offer" and "Queueing people" or "Asking for a queue")
@@ -1848,6 +1916,9 @@ local function paintRoles()
 	tellParty:SetShown(not solo) tellLabel:SetShown(not solo)
 	tellParty:SetChecked(db().tellParty ~= false)
 	lfgPost:SetChecked(db().gameList ~= false)
+	-- alone there's nothing left of it, so it starts the row
+	lfgPost:ClearAllPoints()
+	if solo then lfgPost:SetPoint("TOPLEFT", list.footer, "TOPLEFT", 4, 0) else lfgPost:SetPoint("TOP", list.footer, "TOP", -36, 0) end
 	roleTitle:SetText(solo and "Your roles" or "Looking for")
 	if step2 and step2.noteLabel then
 		step2.noteLabel:SetText(solo and "About you" or "Note")
@@ -1873,7 +1944,7 @@ quick:SetSize(300, 22)
 quick:SetPoint("TOPLEFT", 17, -14)
 quick:SetPoint("RIGHT", step1, "RIGHT", -12, 0)   -- edges in line with the tiles
 quick:SetAutoFocus(false)
-if quick.Instructions then quick.Instructions:SetText("Type a dungeon (BRD, Strat, UBRS...)") end
+W.hint(quick, "Type a dungeon (BRD, Strat, UBRS...)")
 
 local function openCategory(catID) end   -- replaced below
 
@@ -1923,6 +1994,7 @@ local function layoutBanners()
 		local n, kind = #c.acts, catKind(c)
 		local sub = n > 0 and (n .. " " .. (NOUN[kind] or (n == 1 and "activity" or "activities"))) or ""
 		if c.summon then sub = "Sell summons on every server" end
+		if kind == "custom" and not c.summon then sub = "Anything else, in your own words" end
 		if kind == "quest" then sub = (n > 0 and (n .. " zones, ") or "") .. "or any quest in your log" end
 		b:SetCategory(c.name, sub, c.summon and SUMMON_ICON or nil)
 		b:SetScript("OnClick", function() W.sound("IG_MAINMENU_OPTION_CHECKBOX_ON") openCategory(c.id) end)
@@ -2012,6 +2084,27 @@ list.tiles = banners
 			t:SetText(text)
 			t:Show()
 			y = y - 18
+		end
+		-- what your quests need a group for: a click opens the form for it
+		local needs = {}
+		for _, s in ipairs(browse.needs and browse.needs() or {}) do if not s.missing then needs[#needs + 1] = s end end
+		if #needs > 0 then
+			section("For your quests")
+			for i = 1, math.min(3, #needs) do
+				local s = needs[i]
+				bi = bi + 1
+				if not measure then
+					local b = button(bi)
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", 14, y)
+					b:SetPoint("RIGHT", step1, "RIGHT", -14, 0)
+					b.text:SetText(GOLD .. browse.needTitle(s) .. "|r   " .. browse.needLine(s))
+					b:SetScript("OnClick", function() browse.needMake(s) end)
+					b:Show()
+				end
+				y = y - 28
+			end
+			y = y - 6
 		end
 		-- your recent listings
 		local recent = type(db().recent) == "table" and db().recent or {}
@@ -2112,7 +2205,7 @@ filterBox:SetSize(250, 22)
 filterBox:SetPoint("TOPRIGHT", step2, "TOPRIGHT", -24, -44)
 filterBox:SetPoint("TOPLEFT", back2, "BOTTOMLEFT", 8, -8)
 filterBox:SetAutoFocus(false)
-if filterBox.Instructions then filterBox.Instructions:SetText("Type to find...") end
+W.hint(filterBox, "Type to find...")
 local showAll = CreateFrame("CheckButton", nil, step2, "UICheckButtonTemplate")
 showAll:SetSize(22, 22)
 showAll:SetPoint("LEFT", filterBox, "RIGHT", 10, 0)
@@ -2169,10 +2262,21 @@ ScrollUtil.InitScrollBoxListWithScrollBar(actBox, actBar, actView)
 -- Custom (or no activities): a free-text title instead of the list
 local titleLabel = step2:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 titleLabel:SetPoint("TOPLEFT", back2, "BOTTOMLEFT", 8, -14)
-titleLabel:SetText("What are you doing?")
+titleLabel:SetText("What's the group for?")
 local titleBox = CreateFrame("EditBox", nil, step2, "InputBoxTemplate")
-titleBox:SetSize(400, 24)
-titleBox:SetPoint("TOPLEFT", titleLabel, "BOTTOMLEFT", 6, -4)
+titleBox:SetHeight(24)
+titleBox:SetPoint("TOPLEFT", titleLabel, "BOTTOMLEFT", 6, -6)
+titleBox:SetPoint("RIGHT", step2, "RIGHT", -18, 0)
+list.titleBox = titleBox
+do
+	local hint = titleBox:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	hint:SetPoint("LEFT", 2, 0)
+	hint:SetText("e.g. Hogger, fishing in Stranglethorn, Timbermaw rep")
+	titleBox:HookScript("OnTextChanged", function(self) hint:SetShown(self:GetText() == "") end)
+	list.titleTip = step2:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	list.titleTip:SetPoint("TOPLEFT", titleBox, "BOTTOMLEFT", -4, -5)
+	list.titleTip:SetText("This is the name people see in Browse.")
+end
 titleBox:SetAutoFocus(false)
 titleBox:SetMaxLetters(P.TITLE_LEN)
 titleBox:SetScript("OnEscapePressed", titleBox.ClearFocus)
@@ -2363,7 +2467,7 @@ refreshActs = function()
 	local kind = catKind(c)
 	local summon = kind == "summon"
 	local questMode = kind == "quest" and draft.mode == "quests"
-	local custom = not summon and not questMode and (not c or #c.acts == 0)
+	local custom = not summon and not questMode and list.freeText(c)
 	local listMode = not summon and not questMode and not custom
 	summonPanel:SetShown(summon)
 	modeQuests:SetShown(kind == "quest") modeZones:SetShown(kind == "quest")
@@ -2376,7 +2480,17 @@ refreshActs = function()
 		filterBox.Instructions:SetText(questMode and "Type to find, or shift-click a quest in your log" or "Type to find...")
 	end
 	actBox:SetShown(listMode) actBar:SetShown(listMode)
-	titleLabel:SetShown(custom) titleBox:SetShown(custom)
+	titleLabel:SetShown(custom) titleBox:SetShown(custom) list.titleTip:SetShown(custom)
+	-- in your own words: the note comes right under the name, else it's at the foot, under the list
+	noteLabel:ClearAllPoints() noteBox:ClearAllPoints()
+	if custom then
+		noteLabel:SetPoint("TOPLEFT", list.titleTip, "BOTTOMLEFT", -2, -16)
+		noteBox:SetPoint("TOPLEFT", noteLabel, "BOTTOMLEFT", 6, -6)
+	else
+		noteLabel:SetPoint("BOTTOMLEFT", 16, 46)
+		noteBox:SetPoint("BOTTOMLEFT", 22, 18)
+	end
+	noteBox:SetPoint("RIGHT", step2, "RIGHT", -18, 0)
 	questEmpty:Hide()
 	if questMode then
 		local log = Q.log()
@@ -2405,15 +2519,18 @@ refreshActs = function()
 	actBox:SetDataProvider(CreateDataProvider(out), ScrollBoxConstants.RetainScrollPosition)
 	if step2.scrollToFit and text == "" then
 		step2.scrollToFit = nil
+		-- at what's ticked, else at the ones that fit you
+		local picked = false
+		for _, id in ipairs(out) do if isPicked(id) then picked = true end end
 		for i, id in ipairs(out) do
-			if A.fits(id, lvl) or isPicked(id) then
+			if isPicked(id) or (not picked and A.fits(id, lvl)) then
 				if actBox.ScrollToElementDataIndex then pcall(actBox.ScrollToElementDataIndex, actBox, i, ScrollBoxConstants.AlignBegin) end
 				break
 			end
 		end
 	end
 	local n = #draft.acts
-	pickedText:SetText(n == 0 and (GREY .. "Tick one or more|r") or (GREEN .. n .. " selected|r"))
+	pickedText:SetText(n == 0 and (GREY .. "Tick one or more|r") or (GREEN .. (n == 1 and A.name(draft.acts[1]) or n) .. " selected|r"))
 end
 filterBox:HookScript("OnTextChanged", function() refreshActs() end)
 filterBox:SetScript("OnEnterPressed", function(self)
@@ -2520,9 +2637,12 @@ listBtn:SetScript("OnClick", function()
 	end
 	local c = draft.cat and A.category(draft.cat)
 	local title = draft.title or ""
-	if c and #c.acts > 0 then title = "" end
-	if (not c or #c.acts == 0) and title == "" then titleBox:SetFocus() UIErrorsFrame:AddMessage("Say what you're doing.", 1, .1, .1) return end
-	if c and #c.acts > 0 and #draft.acts == 0 then UIErrorsFrame:AddMessage("Tick at least one activity.", 1, .1, .1) return end
+	local own = list.freeText(c)
+	title = own and P.clean(title, P.TITLE_LEN) or ""
+	if own and title == "" then titleBox:SetFocus() UIErrorsFrame:AddMessage("Say what the group is for.", 1, .1, .1) return end
+	-- (without the "Custom" activity, or players would see that name and not yours)
+	if own then draft.acts = {} end
+	if not own and #draft.acts == 0 then UIErrorsFrame:AddMessage("Tick at least one activity.", 1, .1, .1) return end
 	local wireCat = (c and not c.fallback) and c.id or 0
 	if L.post(title, draft.note, draft.need, wireCat, draft.acts, nil, nil, gs) then
 		db().draft = { cat = draft.cat, acts = { unpack(draft.acts) }, need = draft.need, note = draft.note, title = draft.title }
@@ -2532,6 +2652,19 @@ listBtn:SetScript("OnClick", function()
 	end
 end)
 
+list.listBtn = listBtn
+list.openCategory = function(id) openCategory(id) end
+function list.setNeed(n) draft.need = n end
+list.draft = draft
+-- a fresh listing for these activities: ticked and in view, the last one's words gone
+function list.start(cat, acts)
+	draft.acts = { unpack(acts) }
+	draft.note, draft.title = "", ""
+	filterBox:SetText("")
+	openCategory(cat)
+	-- (again once the page is laid out: the list can't scroll before that)
+	C_Timer.After(0, function() step2.scrollToFit = true refreshActs() end)
+end
 function list.refresh()
 	paintRoles()
 	local inStep2 = step2:IsShown()
@@ -2552,7 +2685,7 @@ function list.refresh()
 		local inGame = OpenGroup_Nearby and OpenGroup_Nearby.game.listed
 		listStatus:SetText(GREEN .. "Listed|r" .. GREY .. "  on every server you can reach" .. (inGame and ", and in the game's Group Finder" or "") .. "|r")
 	elseif peers == 0 then
-		listStatus:SetText(GREY .. "No OpenGroup players known yet: see Network.|r")
+		listStatus:SetText(GREY .. "No OpenGroup players known yet: see Settings.|r")
 	else
 		listStatus:SetText(GREY .. "Seen by " .. peers .. (peers == 1 and " OpenGroup player" or " OpenGroup players") .. "|r")
 	end
@@ -2590,16 +2723,18 @@ end
 -- NETWORK
 
 local net = page("network")
+net.headerH = 58
 local netTitle = net.header:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
 netTitle:SetPoint("TOPLEFT", 4, -10)
 netTitle:SetText("Settings")
 local netSub = net.header:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 netSub:SetPoint("TOPLEFT", netTitle, "BOTTOMLEFT", 0, -6)
-netSub:SetWidth(400)
+netSub:SetPoint("RIGHT", net.header, "RIGHT", -10, 0)
+netSub:SetWordWrap(false)
 netSub:SetJustifyH("LEFT")
-netSub:SetText("What OpenGroup shares and how it finds players. Listings travel between OpenGroup players in hidden whispers; nothing shows in anyone's chat.")
+netSub:SetText("How OpenGroup finds players and what it shares. Nothing shows in anyone's chat.")
 
--- top card: your server and how big the network is
+-- top card: are we connected, and how many others are on
 local card = CreateFrame("Frame", nil, net.content)
 card:SetPoint("TOPLEFT", 10, -10) card:SetPoint("TOPRIGHT", -10, -10)
 card:SetHeight(74)
@@ -2610,12 +2745,35 @@ W.edge(card, 0.62, 0.48, 0.22, 1)
 local cardIcon = card:CreateTexture(nil, "ARTWORK")
 cardIcon:SetSize(50, 50)
 cardIcon:SetPoint("LEFT", 12, 0)
-cardIcon:SetTexture("Interface\\Icons\\INV_Misc_Gem_Amethyst_02")
-cardIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+cardIcon:SetTexture(L.ICON)
 local shardBig = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightHuge")
 shardBig:SetPoint("TOPLEFT", cardIcon, "TOPRIGHT", 14, -2)
 local peersText = card:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 peersText:SetPoint("TOPLEFT", shardBig, "BOTTOMLEFT", 0, -6)
+peersText:SetPoint("RIGHT", card, "RIGHT", -12, 0)
+peersText:SetJustifyH("LEFT")
+peersText:SetWordWrap(false)
+net.light = card:CreateTexture(nil, "ARTWORK")
+net.light:SetSize(10, 10)
+net.light:SetPoint("TOPRIGHT", -14, -14)
+if net.light.SetMask then pcall(net.light.SetMask, net.light, "Interface\\CharacterFrame\\TempPortraitAlphaMask") end
+net.number = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+net.number:SetPoint("RIGHT", net.light, "LEFT", -8, 0)
+shardBig:SetPoint("RIGHT", net.number, "LEFT", -10, 0)
+shardBig:SetJustifyH("LEFT")
+shardBig:SetWordWrap(false)
+-- the numbers for troubleshooting, out of the way
+card:EnableMouse(true)
+card:SetScript("OnEnter", function(self)
+	local st = L.stats
+	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+	GameTooltip:SetText("Connection")
+	GameTooltip:AddLine(("Messages sent %d, received %d, refused %d"):format(st.sent, st.got, st.refused), 1, 1, 1)
+	GameTooltip:AddLine(("Hellos %d, players others told you about %d, waiting to go out %d"):format(st.probes or 0, st.learned or 0, L.queued()), 1, 1, 1)
+	GameTooltip:AddLine("/og channel and /og status say more.", .6, .6, .6)
+	GameTooltip:Show()
+end)
+card:SetScript("OnLeave", GameTooltip_Hide)
 
 local function sectionBar(anchor, text, y)
 	local f = CreateFrame("Frame", nil, net.content)
@@ -2637,57 +2795,101 @@ do
 	local function on(key) return db()[key] ~= false end
 	local function set(key) return function(v) db()[key] = v and true or false end end
 	local items = {
-		{ "Share LFG chat from my chat number", function() return Nb.shareChat() end, set("shareChat"),
-			"LookingForGroup chat is per chat number. When you're the OpenGroup player passing on yours, its group posts go to OpenGroup players on every other number (the poster's name, the post and its age)." },
-		{ "Share Trade chat from my chat number", function() return Nb.shareTrade() end, set("shareTrade"),
+		{ "Share LFG chat", function() return Nb.shareChat() end, set("shareChat"),
+			"LookingForGroup chat is per chat number. When you're the OpenGroup player passing on yours, its group posts go to OpenGroup players on every other number (the poster's name, the post and its age). Where the game shows no number, yours are still passed on." },
+		{ "Share Trade chat", function() return Nb.shareTrade() end, set("shareTrade"),
 			"When you're in a city and passing on your chat number's lines, its trade ads and crafter posts go to OpenGroup players everywhere (World chat). Chatter, gold sellers, boosts and websites are never passed on." },
-		{ "Also list in the game's Group Finder", function() return on("gameList") end, set("gameList"),
+		{ "List in the game's finder", function() return on("gameList") end, set("gameList"),
 			"When you list for a dungeon or another activity the game knows, OpenGroup lists you in the game's own Group Finder too, so players without the addon see it. Solo or as leader only." },
-		{ "Tell my party when I list", function() return on("tellParty") end, set("tellParty"),
+		{ "Tell my party", function() return on("tellParty") end, set("tellParty"),
 			"When you list a group, OpenGroup says so in party chat: what it's listed for and which roles it's looking for." },
-		{ "Say hello to players around me", function() return on("nearHello") end, set("nearHello"),
+		{ "Say hello to players nearby", function() return on("nearHello") end, set("nearHello"),
 			"Players you mouse over or walk past get a quiet, hidden hello (one every 2 seconds, each at most once a session), so OpenGroup finds the users around you. Nobody sees anything." },
-		{ "Search the Group Finder in all languages", function() return Nb.allLanguages() end, function(v) db().langAll = v and true or false end,
+		{ "Hidden channel", function() return on("channel") end, set("channel"),
+			"OpenGroup joins one chat channel you never see, so your listing and other servers' groups reach every OpenGroup player at once instead of a few at a time. It takes one of your channel slots. Turned off, everything goes by hidden whispers." },
+		{ "Search all languages", function() return Nb.allLanguages() end, function(v) db().langAll = v and true or false end,
 			"The game's search only shows your own language unless asked for more. Pick single languages in Browse's Filter menu." },
 		{ "Ask about new quests", function() return on("questPrompt") end, set("questPrompt"),
 			"When you accept a quest people group for (elite, group or dungeon quests, or ones with something to kill), Browse offers to list you for it or show the groups for it. The list doesn't change until you ask." },
-		{ "Alert me about matches while listed", function() return on("matchAlerts") end, set("matchAlerts"),
+		{ "Tell me about matches", function() return on("matchAlerts") end, set("matchAlerts"),
 			"While you're listed, a popup tells you when someone turns up for the same thing who fits: players with a role your group needs, or groups that need a role you play. From OpenGroup, LFG chat and the Group Finder." },
-		{ "Play a sound with alerts", function() return on("matchSound") end, set("matchSound"),
+		{ "Popups near dungeons", function() return on("nearPopups") end, set("nearPopups"),
+			"At a dungeon's entrance, a card shows a group there that needs a role you can play. While you list a group, a card shows players who fit and are at the dungeon or right by you. When you're listed on your own, this also tells other OpenGroup players that you're at that dungeon's entrance (nothing else about where you are)." },
+		{ "Alert sound", function() return on("matchSound") end, set("matchSound"),
 			"The match popup plays the game's alert sound." },
-		{ "Show Browse as cards", function() return browse.cardsOn and browse.cardsOn() end, function(v) if browse.setCards then browse.setCards(v) end end,
+		{ "Suggest groups for quests", function() return on("questNeeds") end, set("questNeeds"),
+			"Shows when a quest you're on needs a dungeon, an elite or a rare, with Find groups and Make a group. It reads your quest log, and Polestar, RestedXP and Questie if you have them." },
+		{ "Show groups as cards", function() return browse.cardsOn and browse.cardsOn() end, function(v) if browse.setCards then browse.setCards(v) end end,
 			"Two groups per line, with each slot spelled out (Tank, need heal, open) and Ask to join and Whisper on the card. The Cards / Rows button next to Filter switches too." },
 	}
-	local boxes = {}
-	for i, it in ipairs(items) do
-		local cb = CreateFrame("CheckButton", nil, net.content, "UICheckButtonTemplate")
-		cb:SetSize(22, 22)
-		local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
-		cb:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 4 + col * 300, -6 - row * 26)
-		local lbl = net.content:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-		lbl:SetPoint("LEFT", cb, "RIGHT", 2, 1)
-		lbl:SetText(it[1])
-		cb:SetScript("OnShow", function(self) self:SetChecked(it[2]()) end)
-		cb:SetScript("OnClick", function(self) it[3](self:GetChecked()) L.onChange() end)
-		cb:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(it[1])
-			GameTooltip:AddLine(it[4], 1, 1, 1, true)
-			GameTooltip:Show()
-		end)
-		cb:SetScript("OnLeave", GameTooltip_Hide)
-		boxes[i] = cb
+	-- three groups side by side; each label ends where its column does
+	local byName = {}
+	for _, it in ipairs(items) do byName[it[1]] = it end
+	local groups = {
+		{ "Sharing", { "Share LFG chat", "Share Trade chat", "List in the game's finder", "Tell my party" } },
+		{ "Finding players", { "Hidden channel", "Say hello to players nearby", "Search all languages", "Suggest groups for quests" } },
+		{ "Alerts and looks", { "Tell me about matches", "Popups near dungeons", "Alert sound", "Ask about new quests", "Show groups as cards" } },
+	}
+	local area = CreateFrame("Frame", nil, net.content)
+	area:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
+	area:SetPoint("RIGHT", bar, "RIGHT", 0, 0)
+	area:SetHeight(144)
+	net.boxes = {}
+	for g, group in ipairs(groups) do
+		local col = CreateFrame("Frame", nil, area)
+		col:SetHeight(144)
+		group.col = col
+		local head = col:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+		head:SetPoint("TOPLEFT", 6, 0)
+		head:SetText(group[1])
+		for i, name in ipairs(group[2]) do
+			local it = byName[name]
+			local cb = CreateFrame("CheckButton", nil, col, "UICheckButtonTemplate")
+			cb:SetSize(22, 22)
+			cb:SetPoint("TOPLEFT", 2, -18 - (i - 1) * 24)
+			local lbl = col:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+			lbl:SetPoint("LEFT", cb, "RIGHT", 2, 1)
+			lbl:SetPoint("RIGHT", col, "RIGHT", -4, 0)
+			lbl:SetJustifyH("LEFT")
+			lbl:SetWordWrap(false)
+			lbl:SetText(it[1])
+			-- the label clicks too
+			cb:SetHitRectInsets(0, -140, 0, 0)
+			cb:SetScript("OnShow", function(self) self:SetChecked(it[2]()) end)
+			cb:SetScript("OnClick", function(self) it[3](self:GetChecked()) L.onChange() end)
+			cb:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+				GameTooltip:SetText(it[1])
+				GameTooltip:AddLine(it[4], 1, 1, 1, true)
+				GameTooltip:Show()
+			end)
+			cb:SetScript("OnLeave", GameTooltip_Hide)
+			net.boxes[name] = cb
+		end
 	end
-	net.settingsLast = boxes[#boxes - 1]
+	-- a third of the width each, whatever size the window is
+	local function place()
+		local w = (area:GetWidth() or 0) / 3
+		if w < 60 then return end
+		for g, group in ipairs(groups) do
+			group.col:ClearAllPoints()
+			group.col:SetPoint("TOPLEFT", (g - 1) * w, 0)
+			group.col:SetWidth(w)
+		end
+	end
+	area:SetScript("OnSizeChanged", place)
+	area:SetScript("OnShow", place)
+	place()
+	net.settingsLast = area
 end
--- finding players: mostly automatic; the footer's Search now runs one more /who search
+-- finding players: mostly automatic; the footer's Find players runs one more /who search
 local scanBtn = CreateFrame("Button", nil, net.footer, "UIPanelButtonTemplate")
-scanBtn:SetSize(120, 24)
-scanBtn:SetText("Search now")
+scanBtn:SetSize(130, 24)
+scanBtn:SetText("Find players")
 scanBtn:SetScript("OnClick", function() L.scan.click() end)
 scanBtn:SetScript("OnEnter", function(self)
 	GameTooltip:SetOwner(self, "ANCHOR_TOP")
-	GameTooltip:SetText("Search now")
+	GameTooltip:SetText("Find players")
 	GameTooltip:AddLine("OpenGroup grows by itself: it quietly says hello to your friends, guild, group, anyone you whisper and players around you, and every OpenGroup player you meet shares who they know. This runs one more /who search for OpenGroup players (it sees everyone).", 1, 1, 1, true)
 	GameTooltip:Show()
 end)
@@ -2695,14 +2897,13 @@ scanBtn:SetScript("OnLeave", GameTooltip_Hide)
 local scanSpin = W.spinner(net.footer, 18)
 scanSpin:SetPoint("RIGHT", scanBtn, "LEFT", -6, 0)
 local scanText = net.content:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-scanText:SetPoint("BOTTOMLEFT", 14, 26)
+scanText:SetPoint("BOTTOMLEFT", 14, 10)
 scanText:SetPoint("RIGHT", net.content, "RIGHT", -16, 0)
 scanText:SetJustifyH("LEFT")
 scanText:SetWordWrap(false)
 
 -- who you know, by shard, newest first
-local peersBar = sectionBar(net.settingsLast, "Network", -14)
-peersBar:SetPoint("LEFT", net.content, "LEFT", 10, 0)
+local peersBar = sectionBar(net.settingsLast, "Players", -8)
 local shardChips = net.content:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 shardChips:SetPoint("TOPLEFT", peersBar, "BOTTOMLEFT", 6, -8)
 shardChips:SetPoint("RIGHT", net.content, "RIGHT", -16, 0)
@@ -2733,7 +2934,7 @@ do
 end
 shardChips:SetJustifyH("LEFT")
 local peerRows = {}
-for i = 1, 9 do
+for i = 1, 8 do
 	local r = CreateFrame("Frame", nil, net.content)
 	r:SetHeight(20)
 	r:SetPoint("TOPLEFT", i == 1 and shardChips or peerRows[i - 1], "BOTTOMLEFT", 0, i == 1 and -8 or -1)
@@ -2748,17 +2949,19 @@ for i = 1, 9 do
 	peerRows[i] = r
 end
 
-local stats = net.content:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-stats:SetPoint("BOTTOMLEFT", 14, 10)
-stats:SetPoint("BOTTOMRIGHT", -14, 10)
-stats:SetJustifyH("LEFT")
-
 -- footer: the cross-shard test
 local pingBtn = CreateFrame("Button", nil, net.footer, "UIPanelButtonTemplate")
-pingBtn:SetSize(200, 24)
+pingBtn:SetSize(130, 24)
 pingBtn:SetPoint("RIGHT")
 scanBtn:SetPoint("RIGHT", pingBtn, "LEFT", -6, 0)
-pingBtn:SetText("Test connection to target")
+pingBtn:SetText("Test my target")
+pingBtn:SetScript("OnEnter", function(self)
+	GameTooltip:SetOwner(self, "ANCHOR_TOP")
+	GameTooltip:SetText("Test my target")
+	GameTooltip:AddLine("Target a player who runs OpenGroup and click: chat says whether hidden messages reach them and come back.", 1, 1, 1, true)
+	GameTooltip:Show()
+end)
+pingBtn:SetScript("OnLeave", GameTooltip_Hide)
 pingBtn:SetScript("OnClick", function()
 	local name = L.unitName("target")
 	if not name or not UnitIsPlayer("target") then UIErrorsFrame:AddMessage("Target a player who runs OpenGroup first.", 1, .1, .1) return end
@@ -2766,21 +2969,36 @@ pingBtn:SetScript("OnClick", function()
 end)
 local versionText = net.footer:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 versionText:SetPoint("LEFT", 6, 0)
+versionText:SetPoint("RIGHT", scanBtn, "LEFT", -28, 0)
+versionText:SetJustifyH("LEFT")
+versionText:SetWordWrap(false)
 
 function net.refresh()
 	local myShard = L.shard()
-	local big, small = OpenGroup_Nearby.serverHeadline()
-	shardBig:SetText(GOLD .. big .. "|r")
-	net.headNote = small
 	local peers, shards, online = L.count(L.peers), {}, 0
 	local live = L.live()
 	for name, p in pairs(L.peers) do
 		if p.shard and p.shard > 0 then shards[p.shard] = (shards[p.shard] or 0) + 1 end
 		if live[name] and time() - (p.seen or 0) < 900 then online = online + 1 end
 	end
-	local ns = L.count(shards)
-	peersText:SetText(("%d %s known on %d %s   %s%d heard from lately|r"):format(peers, peers == 1 and "player" or "players",
-		ns, ns == 1 and (L.CHAN .. " number") or (L.CHAN .. " numbers"), GREEN, online) .. (net.headNote and ("   " .. GREY .. net.headNote .. "|r") or ""))
+	-- the card: the state in a few words, what it means under it, and a light in its colour
+	local others = online == 0 and "Nobody else is on right now." or ("%d OpenGroup %s on right now."):format(online, online == 1 and "player is" or "players are")
+	local state = L.channel.state()
+	local HEAD = {
+		live = { "Connected", others, 0.3, 0.9, 0.3 },
+		list = { "Receiving only", "Your messages don't get through. Trial accounts can't send any.", 1, 0.65, 0.2 },
+		trying = { "Connecting...", "This can take a minute after you log in.", 1, 0.82, 0.2 },
+		wait = { "Connecting...", "This can take a minute after you log in.", 1, 0.82, 0.2 },
+		full = { "Slower connection", "You're in too many chat channels, so players are found by whisper.", 1, 0.65, 0.2 },
+		shut = { "Slower connection", "The hidden channel isn't letting you in, so players are found by whisper.", 1, 0.65, 0.2 },
+		off = { "Hidden channel off", "Players are found by whisper only, which is slower.", 0.6, 0.6, 0.6 },
+	}
+	local h = HEAD[state]
+	net.headline = h[1]
+	shardBig:SetText(GOLD .. h[1] .. "|r")
+	peersText:SetText(h[2])
+	net.light:SetColorTexture(h[3], h[4], h[5], 1)
+	net.number:SetText(myShard > 0 and (L.CHAN .. " " .. myShard) or "")
 	local s = L.scan
 	scanText:SetText(s.status or "")
 	scanBtn:SetEnabled(not s.inFlight)
@@ -2793,7 +3011,7 @@ function net.refresh()
 		if i > 10 then parts[#parts + 1] = GREY .. "+" .. (#keys - 10) .. " more|r" break end
 		parts[#parts + 1] = ("%s" .. L.CHAN .. " %d|r %s%d|r"):format(OpenGroup_Nearby.sameServer(k) and GREEN or GOLD, k, GREY, shards[k])
 	end
-	shardChips:SetText(#parts > 0 and table.concat(parts, "    ") or (GREY .. "Nobody yet. Players appear here as OpenGroup finds them.|r"))
+	shardChips:SetText(#parts > 0 and table.concat(parts, "    ") or peers == 0 and (GREY .. "Nobody yet. Players appear here as OpenGroup finds them.|r") or " ")
 	local recent = L.recent(#peerRows)
 	for i, r in ipairs(peerRows) do
 		local name = recent[i]
@@ -2802,19 +3020,15 @@ function net.refresh()
 			local fresh = live[name] and time() - (p.seen or 0) < 900
 			r.dot:SetColorTexture(fresh and 0.25 or 0.4, fresh and 1 or 0.4, fresh and 0.25 or 0.4, 1)
 			r.name:SetText(L.short(name) .. (p.level and p.level > 0 and (GREY .. "  " .. p.level .. "|r") or ""))
-			-- shard 0 means we haven't heard it yet (they passed on a listing, but no hello so far)
-			local shardText = (p.shard or 0) > 0 and (L.CHAN .. " " .. p.shard) or (L.CHAN .. " unknown")
+			-- (without a number, only when we last heard them)
+			local shardText = (p.shard or 0) > 0 and (L.CHAN .. " " .. p.shard) or ""
 			r.info:SetText(("%s%s|r   %s"):format(((p.shard or 0) > 0 and OpenGroup_Nearby.sameServer(p.shard)) and GREEN or (p.shard or 0) > 0 and GOLD or GREY, shardText,
 				live[name] and (ago(time() - (p.seen or 0)) .. " ago") or "offline"))
-			-- a short window: rows that would run into the stats line stay hidden
+			-- a short window: rows that would run into the search line stay hidden
 			local bottom, floor = r:GetBottom(), scanText:GetTop()
 			r:SetShown(not (type(bottom) == "number" and type(floor) == "number" and bottom < floor + 4))
 		else r:Hide() end
 	end
-	local st = L.stats
-	stats:SetText(("Sent %d   received %d   hellos %d   shared with you %d%s%s"):format(st.sent, st.got, st.probes or 0, st.learned or 0,
-		st.refused > 0 and ("   |cffff6060refused " .. st.refused .. "|r") or "",
-		L.queued() > 0 and ("   " .. L.queued() .. " waiting") or ""))
 	versionText:SetText("OpenGroup " .. L.VERSION .. (L.newest and ("   |cffff8040" .. L.newest .. " is out|r") or ""))
 end
 
@@ -3307,6 +3521,521 @@ Q.onAccept = function(q)
 end
 
 -- --------------------------------------------------------------------------------------------
+-- What your quests need a group for (Q.needs): a bar on top of Browse, one at a time, and a section
+-- on List a group. Find groups shows who's listed for it; Make a group opens the form filled in.
+;(function()
+	local KIND = { dungeon = "Dungeon", raid = "Raid", elite = "Elite", rare = "Rare", group = "Group quest" }
+	local ICON = { dungeon = "Interface\\Icons\\INV_Misc_Key_03", raid = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
+		elite = "Interface\\Icons\\Ability_Warrior_Challange", rare = "Interface\\Icons\\INV_Misc_Spyglass_03", group = "Interface\\Icons\\INV_Misc_Note_01" }
+	-- "The Deadmines" / "Hogger (elite)" / the quest's own name
+	function browse.needTitle(s)
+		if #s.acts > 0 then return s.name or "?" end
+		local q = s.quests[1]
+		return q and q.title or s.name or "?"
+	end
+	function browse.needLine(s)
+		if s.missing then
+			local t = {}
+			for _, q in ipairs(s.missing) do t[#t + 1] = q.title .. (q.zone and (GREY .. " (" .. q.zone .. ")|r") or "") end
+			return GOLD .. (#t == 1 and "Get this quest first:|r " or ("Get these " .. #t .. " quests first:|r ")) .. table.concat(t, ", ")
+		end
+		local names = {}
+		for _, q in ipairs(s.quests) do names[#names + 1] = q.title end
+		local bits = {}
+		if s.when == "now" then bits[1] = GREEN .. "Your " .. s.from .. " step now|r"
+		elseif s.when == "next" then bits[1] = GOLD .. ((s.away or 1) <= 1 and "Next step" or ("In about " .. s.away .. " steps")) .. " (" .. s.from .. ")|r" end
+		if s.ready then bits[#bits + 1] = GREEN .. "You have all its quests|r" end
+		if #s.acts > 0 then
+			if #names > 0 then bits[#bits + 1] = (#names == 1 and "For your quest " or ("For " .. #names .. " quests: ")) .. table.concat(names, ", ") end
+		else
+			local what = s.kind == "elite" and "an elite" or s.kind == "rare" and "a rare" or nil
+			bits[#bits + 1] = s.name and what and ("You need to kill " .. s.name .. ", " .. what) or (s.kind == "elite" and "Has an elite to kill" or "Made for a group")
+		end
+		return table.concat(bits, GREY .. "  -  |r")
+	end
+	local function fits(s, l)
+		if #s.acts == 0 then return l.quest and l.quest > 0 and s.quests[1] and l.quest == s.quests[1].id end
+		for _, a in ipairs(l.acts or {}) do for _, b in ipairs(s.acts) do if a == b then return true end end end
+		return false
+	end
+	-- groups and single players listed for it, anywhere
+	function browse.needCount(s)
+		local groups, players, seen = 0, 0, {}
+		for _, src in ipairs({ L.listings, L.nearby, L.remote or {} }) do
+			for name, l in pairs(src) do
+				if not seen[name] and fits(s, l) then
+					seen[name] = true
+					if (l.size or 1) > 1 then groups = groups + 1 else players = players + 1 end
+				end
+			end
+		end
+		return groups, players
+	end
+	-- the first of these activities whose way in is known: its id, zone map, x, y
+	function browse.entranceOf(acts)
+		for _, id in ipairs(acts or {}) do
+			local ui, x, y = A.entrance(id)
+			if ui then return id, ui, x, y end
+		end
+	end
+	-- a waypoint at the entrance, and the map open there (OpenMap's glides to it, when that's the map)
+	function browse.showOnMap(acts)
+		local id, ui, x, y = browse.entranceOf(acts)
+		if not id then return end
+		local set = false
+		if C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+			local okC, can = pcall(C_Map.CanSetUserWaypointOnMap or function() return true end, ui)
+			if okC and can then
+				set = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(ui, x, y))
+				if set and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+			end
+		end
+		local info = C_Map.GetMapInfo and C_Map.GetMapInfo(ui)
+		L.print(("%s: %s%d, %d%s"):format(A.name(id) or "?", info and info.name and (info.name .. " ") or "", math.floor(x * 100 + 0.5), math.floor(y * 100 + 0.5), set and ". Waypoint set." or ""))
+		-- (the map can't be opened by an addon in a fight)
+		if InCombatLockdown and InCombatLockdown() or not WorldMapFrame then return end
+		if not WorldMapFrame:IsShown() and ToggleWorldMap then pcall(ToggleWorldMap) end
+		pcall(function() WorldMapFrame:SetMapID(ui) end)
+		local OM = OpenMapAPI
+		if type(OM) == "table" and OM.major == 1 and OM.WorldFromMap and OM.ShowWorld and C_Timer and C_Timer.After then
+			-- a moment later, when its map is up
+			C_Timer.After(0.2, function()
+				local ok, u, v = pcall(OM.WorldFromMap, ui, x, y)
+				if ok and u then pcall(OM.ShowWorld, u, v, 8) end
+			end)
+		end
+	end
+
+	-- OpenMap's card for a dungeon: who's listed for it
+	function browse.mapActs(info)
+		local acts, seen = {}, {}
+		for _, inst in ipairs(type(info) == "table" and type(info.instances) == "table" and info.instances or {}) do
+			local n = tostring(inst.name or ""):lower():gsub("^the ", ""):gsub("[^%w\128-\255]", "")
+			local maps = A.mapsNamed(inst.name) or {}
+			for _, c in ipairs(A.load()) do
+				local kind = catKind(c)
+				if kind == "dungeon" or kind == "raid" then
+					local exact, near = {}, {}
+					for _, id in ipairs(c.acts) do
+						local a = (A.name(id) or ""):lower():gsub("^the ", ""):gsub("[^%w\128-\255]", "")
+						if a == n then exact[#exact + 1] = id elseif maps[A.mapOf(id) or 0] then near[#near + 1] = id end
+					end
+					-- (a wing's own card shows that wing, not the whole place)
+					for _, id in ipairs(#exact > 0 and exact or near) do if not seen[id] then seen[id] = true acts[#acts + 1] = id end end
+				end
+			end
+		end
+		return #acts > 0 and acts or nil
+	end
+	function browse.mapListed(info)
+		local acts = browse.mapActs(info)
+		if not acts then return nil end
+		local s, groups, players, done = { acts = acts, quests = {} }, {}, {}, {}
+		for _, src in ipairs({ L.listings, L.nearby, L.remote or {} }) do
+			for name, l in pairs(src) do
+				if not done[name] and fits(s, l) and not L.ignored(name) then
+					done[name] = true
+					local t = (l.size or 1) > 1 and groups or players
+					t[#t + 1] = l
+				end
+			end
+		end
+		local function byName(a, b) return tostring(a.leader) < tostring(b.leader) end
+		table.sort(groups, byName) table.sort(players, byName)
+		return acts, groups, players
+	end
+	local function mapLine(l, verb)
+		return W.classColor(l.class) .. tostring(l.leader) .. "|r" .. ((l.level or 0) > 0 and (" " .. l.level) or "")
+			.. ((l.need or 0) > 0 and (GREY .. verb .. "|r" .. roleNames(l.need)) or "")
+	end
+	function browse.mapCard(info)
+		local acts, groups, players = browse.mapListed(info)
+		if not acts then return nil end
+		if #groups + #players == 0 then return "OpenGroup", { GREY .. "Nobody listed right now. /og lists you.|r" } end
+		local lines = {}
+		local function add(list, what, verb)
+			if #list > 0 then lines[#lines + 1] = GREEN .. #list .. " " .. what .. (#list == 1 and "" or "s") .. " listed|r" end
+			for i, l in ipairs(list) do
+				if i > 6 then lines[#lines + 1] = GREY .. "and " .. (#list - 6) .. " more|r" break end
+				lines[#lines + 1] = mapLine(l, verb)
+			end
+		end
+		add(groups, "group", "  needs ")
+		add(players, "player", "  plays ")
+		return "OpenGroup", lines
+	end
+	do
+		local ev = CreateFrame("Frame")
+		pcall(ev.RegisterEvent, ev, "PLAYER_LOGIN")
+		ev:SetScript("OnEvent", function()
+			local OM = OpenMapAPI
+			if type(OM) == "table" and OM.major == 1 and type(OM.RegisterDungeonSection) == "function" then
+				pcall(OM.RegisterDungeonSection, "OpenGroup", function(info) return browse.mapCard(info) end)
+			end
+		end)
+		browse.mapLogin = ev
+	end
+
+	-- A panel of our own on OpenMap's dungeon map, at its bottom left: OpenMap keeps other addons' lines
+	-- at the end of its Bosses tab, behind the quest log. Who's listed, Find groups and Make a group;
+	-- a click on its title folds it. (OpenMapDungeonView is OpenMap's frame, inst = { map id, name, ... })
+	local mp
+	local function buildMapPanel(view)
+		mp = CreateFrame("Frame", nil, view)
+		browse.mapPanel = mp
+		mp:SetPoint("BOTTOMLEFT", view.port or view, "BOTTOMLEFT", 10, 10)
+		mp:SetSize(270, 120)
+		mp:SetFrameLevel(math.min((view:GetFrameLevel() or 1) + 25, 9900))
+		mp:EnableMouse(true)
+		mp.bg = mp:CreateTexture(nil, "BACKGROUND")
+		mp.bg:SetAllPoints()
+		W.gradient(mp.bg, 0.16, 0.1, 0.04, 0.97, 0.07, 0.05, 0.03, 0.97)
+		W.edge(mp, 0.62, 0.48, 0.22, 1)
+		mp.head = CreateFrame("Button", nil, mp)
+		mp.head:SetPoint("TOPLEFT") mp.head:SetPoint("TOPRIGHT")
+		mp.head:SetHeight(28)
+		mp.head.hl = mp.head:CreateTexture(nil, "HIGHLIGHT")
+		mp.head.hl:SetAllPoints()
+		mp.head.hl:SetColorTexture(1, 0.85, 0.5, 0.08)
+		mp.icon = mp.head:CreateTexture(nil, "ARTWORK")
+		mp.icon:SetSize(18, 18)
+		mp.icon:SetPoint("LEFT", 8, 0)
+		mp.icon:SetTexture(L.ICON)
+		mp.fold = mp.head:CreateTexture(nil, "ARTWORK")
+		mp.fold:SetSize(14, 14)
+		mp.fold:SetPoint("RIGHT", -8, 0)
+		mp.title = mp.head:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+		mp.title:SetPoint("LEFT", mp.icon, "RIGHT", 6, 0)
+		mp.title:SetPoint("RIGHT", mp.fold, "LEFT", -6, 0)
+		mp.title:SetJustifyH("LEFT")
+		mp.title:SetWordWrap(false)
+		mp.lines = {}
+		for i = 1, 5 do
+			local t = mp:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+			t:SetPoint("TOPLEFT", 10, -32 - (i - 1) * 16)
+			t:SetPoint("RIGHT", -10, 0)
+			t:SetJustifyH("LEFT")
+			t:SetWordWrap(false)
+			mp.lines[i] = t
+		end
+		local function button(text, side, x, fn)
+			local b = CreateFrame("Button", nil, mp, "UIPanelButtonTemplate")
+			b:SetSize(122, 22)
+			b:SetPoint(side, x, 8)
+			b:SetText(text)
+			b:SetScript("OnClick", function()
+				if not mp.need then return end
+				fn(mp.need)
+				if not win:IsShown() then win:Show() end
+				if win.Raise then win:Raise() end
+				-- the map closes a frame later, out of the click the search needs (and never in a fight)
+				C_Timer.After(0, function()
+					if not (InCombatLockdown and InCombatLockdown()) and WorldMapFrame and WorldMapFrame:IsShown() and ToggleWorldMap then pcall(ToggleWorldMap) end
+				end)
+			end)
+			return b
+		end
+		mp.find = button("Find groups", "BOTTOMLEFT", 9, function(s) browse.needFind(s) end)
+		mp.make = button("Make a group", "BOTTOMRIGHT", -9, function(s) browse.needMake(s) end)
+		mp.head:SetScript("OnClick", function() db().mapFolded = not db().mapFolded or nil browse.paintMapPanel(view) end)
+		-- another dungeon picked, or someone listed, while it's up
+		mp:SetScript("OnUpdate", function(self, el)
+			self.wait = (tonumber(self.wait) or 0) + el
+			if self.wait < 1 and self.inst == view.inst then return end
+			self.wait = 0
+			browse.paintMapPanel(view)
+		end)
+	end
+	function browse.paintMapPanel(view)
+		local inst = type(view.inst) == "table" and view.inst or nil
+		if not mp then buildMapPanel(view) end
+		mp.inst = view.inst
+		local acts, groups, players
+		if inst then acts, groups, players = browse.mapListed({ instances = { { name = inst[2] } } }) end
+		mp.need = acts and { acts = acts, quests = {}, cat = A.get(acts[1]) and A.get(acts[1]).cat } or false
+		groups, players = groups or {}, players or {}
+		local g, p = #groups, #players
+		local open = not db().mapFolded
+		mp.title:SetText("OpenGroup  " .. ((g + p) == 0 and (GREY .. "nobody listed|r") or
+			(GREEN .. (g > 0 and (g .. (g == 1 and " group" or " groups")) or "") .. (g > 0 and p > 0 and ", " or "") .. (p > 0 and (p .. (p == 1 and " player" or " players")) or "") .. "|r")))
+		mp.fold:SetTexture(open and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up")
+		local out = {}
+		for _, l in ipairs(groups) do out[#out + 1] = mapLine(l, "  needs ") end
+		for _, l in ipairs(players) do out[#out + 1] = mapLine(l, "  plays ") end
+		if not acts then out[1] = GREY .. "The game's group finder doesn't have this one.|r"
+		elseif #out == 0 then out[1] = GREY .. "Be the first: list yourself or your group.|r" end
+		if #out > 5 then out[5] = GREY .. "and " .. (#out - 4) .. " more|r" end
+		local n = open and math.min(5, #out) or 0
+		for i, t in ipairs(mp.lines) do t:SetText(out[i] or "") t:SetShown(i <= n) end
+		local btns = open and acts ~= nil
+		mp.find:SetShown(btns) mp.make:SetShown(btns)
+		mp:SetHeight(open and (32 + n * 16 + (btns and 38 or 8)) or 28)
+	end
+	-- How many groups are listed, on OpenMap's dungeon entrances: a small gold-edged number on the icon,
+	-- nothing when there are none; its tooltip adds the players looking. OpenMap offers no list of its
+	-- icons, so they're found once among the map's frames (instances = { { map id, name, ... }, ... }).
+	do
+		local DISC = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+		local pins = {}
+		browse.mapPins = pins
+		local function find(f, depth)
+			if depth > 8 or not f.GetChildren then return end
+			for _, c in ipairs({ f:GetChildren() }) do
+				if not (c.IsForbidden and c:IsForbidden()) and c ~= _G.OpenMapDungeonView then
+					if type(c.instances) == "table" and c.levelText and c.HookScript then pins[#pins + 1] = c
+					else find(c, depth + 1) end
+				end
+			end
+		end
+		local function dress(pin)
+			-- (textures, not a frame: nothing new to click, and fine in a fight)
+			local function disc(size, sub, r, g, b)
+				local t = pin:CreateTexture(nil, "OVERLAY", nil, sub)
+				t:SetTexture(DISC)
+				t:SetVertexColor(r, g, b, 1)
+				t:SetSize(size, size)
+				t:SetPoint("CENTER", pin, "TOPRIGHT", -2, -3)
+				return t
+			end
+			pin.ogRim = disc(18, 5, 0.85, 0.66, 0.3)
+			pin.ogDisc = disc(15, 6, 0.09, 0.06, 0.03)
+			pin.ogText = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall", 7)
+			pin.ogText:SetPoint("CENTER", pin.ogDisc, "CENTER", 0, 0)
+			pin.ogText:SetTextColor(0.45, 1, 0.45)
+			pin:HookScript("OnEnter", function(self)
+				local g, p = self.ogGroups or 0, self.ogPlayers or 0
+				if g + p == 0 then return end
+				local t = {}
+				if g > 0 then t[#t + 1] = g .. (g == 1 and " group" or " groups") end
+				if p > 0 then t[#t + 1] = p .. (p == 1 and " player looking" or " players looking") end
+				GameTooltip:AddLine("OpenGroup: " .. table.concat(t, ", "), 0.45, 1, 0.45)
+				GameTooltip:Show()
+			end)
+		end
+		function browse.paintMapPins()
+			-- everyone listed, by activity
+			local by, seen = {}, {}
+			for _, src in ipairs({ L.listings, L.nearby, L.remote or {} }) do
+				for name, l in pairs(src) do
+					if not seen[name] and not L.ignored(name) then
+						seen[name] = true
+						for _, id in ipairs(l.acts or {}) do by[id] = by[id] or {} by[id][name] = l end
+					end
+				end
+			end
+			for _, pin in ipairs(pins) do
+				if not pin.ogText then dress(pin) end
+				local acts = pin.ogActs
+				if not acts then
+					local info = { instances = {} }
+					for _, inst in ipairs(pin.instances) do info.instances[#info.instances + 1] = { name = inst[2] } end
+					acts = browse.mapActs(info) or {}
+					if not A.fallback then pin.ogActs = acts end   -- (the game's own list is in: this won't change)
+				end
+				local g, p, counted = 0, 0, {}
+				for _, id in ipairs(acts) do
+					for name, l in pairs(by[id] or {}) do
+						if not counted[name] then
+							counted[name] = true
+							if (l.size or 1) > 1 then g = g + 1 else p = p + 1 end
+						end
+					end
+				end
+				pin.ogGroups, pin.ogPlayers = g, p
+				pin.ogText:SetText(g > 99 and "99" or g)
+				pin.ogText:SetShown(g > 0) pin.ogDisc:SetShown(g > 0) pin.ogRim:SetShown(g > 0)
+			end
+		end
+		local tick = CreateFrame("Frame")
+		browse.mapTick = tick
+		tick.wait, tick.tries = 0, 0
+		tick:SetScript("OnUpdate", function(self, el)
+			self.wait = self.wait + el
+			if self.wait < 1 then return end
+			self.wait = 0
+			local map = _G.WorldMapFrame
+			if type(_G.OpenMapAPI) ~= "table" or not map or not map:IsShown() then self.tries = 0 return end
+			if #pins == 0 then
+				if self.tries >= 10 then return end   -- (none here: not again until the map is next opened)
+				self.tries = self.tries + 1
+				find(map.ScrollContainer or map, 1)
+			end
+			if #pins > 0 then browse.paintMapPins() end
+		end)
+	end
+
+	-- OpenMap makes that frame the first time a dungeon is opened: look for it until then
+	do
+		local look = CreateFrame("Frame")
+		browse.mapLook = look
+		look.wait = 0
+		look:SetScript("OnUpdate", function(self, el)
+			self.wait = self.wait + el
+			if self.wait < 0.3 then return end
+			self.wait = 0
+			local view = _G.OpenMapDungeonView
+			if type(view) ~= "table" or not view.HookScript then return end
+			self:Hide()
+			view:HookScript("OnShow", function() browse.paintMapPanel(view) end)
+			if view:IsShown() then browse.paintMapPanel(view) end
+		end)
+	end
+
+	function browse.needFind(s)
+		if #s.acts > 0 then
+			-- this dungeon and nothing else in the way, and the Group Finder search before anything is
+			-- shown, hidden or sent (it's only allowed straight from the click)
+			filterCat, filterActs = nil, {}
+			db().where, db().showKind = "all", nil
+			browse.search = ""
+			for _, id in ipairs(s.acts) do filterActs[id] = true end
+			collapsed = {}
+			browse.searchClick()
+			browse.setQuest(nil)
+			if browse.searchBox:GetText() ~= "" then browse.searchBox:SetText("") end
+			showPage("browse")
+			return
+		elseif s.quests[1] then browse.setQuest(s.quests[1]) end
+		showPage("browse")
+	end
+	function browse.needMake(s)
+		if #s.acts == 0 then if s.quests[1] then listForQuest(s.quests[1]) end return end
+		-- the page first: opening it the first time brings back your last listing, which would replace the pick
+		if not win:IsShown() then win:Show() end
+		showPage("list")
+		list.start(s.cat, s.acts)
+		W.sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+	end
+	function browse.needs()
+		if db().questNeeds == false then return {} end
+		local out = {}
+		for _, s in ipairs(Q.needs()) do if not (L.mine and fits(s, L.mine)) then out[#out + 1] = s end end
+		return out
+	end
+
+	local f = CreateFrame("Frame", nil, browse.content)
+	browse.needBar = f
+	f.at = 1 f.need = false
+	f:SetPoint("TOPLEFT", 8, -8)
+	f:SetPoint("TOPRIGHT", -8, -8)
+	f:SetHeight(76)
+	f.bg = f:CreateTexture(nil, "BACKGROUND")
+	f.bg:SetAllPoints()
+	W.gradient(f.bg, 0.24, 0.16, 0.06, 0.97, 0.09, 0.07, 0.04, 0.97)
+	W.edge(f, 0.62, 0.48, 0.22, 1)
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetSize(34, 34)
+	f.icon:SetPoint("TOPLEFT", 9, -8)
+	f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	f.close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+	f.close:SetSize(22, 22)
+	f.close:SetPoint("TOPRIGHT", -2, -2)
+	f.title = f:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+	f.title:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 9, -1)
+	f.map = CreateFrame("Button", nil, f)
+	f.map:SetSize(20, 20)
+	f.map:SetPoint("RIGHT", f.close, "LEFT", -2, 0)
+	f.map:SetNormalTexture("Interface\\Icons\\INV_Misc_Map_01")
+	f.map:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	f.map:SetScript("OnClick", function() if f.need then browse.showOnMap(f.need.acts) end end)
+	f.map:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Show on map")
+		GameTooltip:AddLine("Opens the map at the entrance and sets a waypoint there.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	f.map:SetScript("OnLeave", GameTooltip_Hide)
+	f.title:SetPoint("RIGHT", f.map, "LEFT", -6, 0)
+	f.title:SetJustifyH("LEFT")
+	f.title:SetWordWrap(false)
+	f.line = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	f.line:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
+	f.line:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+	f.line:SetJustifyH("LEFT")
+	f.line:SetWordWrap(false)
+	local function button(text, w)
+		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		b:SetSize(w, 22)
+		b:SetText(text)
+		return b
+	end
+	f.make = button("Make a group", 110)
+	f.make:SetPoint("BOTTOMRIGHT", -8, 6)
+	f.find = button("Find groups", 110)
+	f.find:SetPoint("RIGHT", f.make, "LEFT", -4, 0)
+	f.more = button("Next", 60)
+	f.more:SetPoint("RIGHT", f.find, "LEFT", -4, 0)
+	-- quests to get first: Polestar guides you to them, in place of the two group buttons
+	f.pick = button("Get the quests", 130)
+	f.pick:SetPoint("BOTTOMRIGHT", -8, 6)
+	f.pick:SetScript("OnClick", function()
+		if not f.need then return end
+		if Q.pickUp(f.need) then L.print("Polestar is guiding you to the quests for " .. browse.needTitle(f.need) .. ".")
+		else L.print("Polestar couldn't open its guide to those quests.") end
+	end)
+	f.pick:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Get the quests")
+		GameTooltip:AddLine("Opens Polestar's guide to picking them up, in a new tab there.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	f.pick:SetScript("OnLeave", GameTooltip_Hide)
+	f.count = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+	f.count:SetPoint("BOTTOMLEFT", 52, 11)
+	f.count:SetPoint("RIGHT", f.more, "LEFT", -6, 0)
+	f.count:SetJustifyH("LEFT")
+	f.count:SetWordWrap(false)
+	f:EnableMouse(true)
+	f:SetScript("OnEnter", function(self)
+		local s = self.need
+		if not s then return end
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText(browse.needTitle(s))
+		for _, q in ipairs(s.missing or {}) do
+			GameTooltip:AddDoubleLine(((q.level or 0) > 0 and ("[" .. q.level .. "] ") or "") .. q.title, (q.giver or "") .. (q.zone and ((q.giver and ", " or "") .. q.zone) or ""), 1, .82, 0, .7, .7, .7)
+		end
+		if s.missing and #s.quests > 0 then GameTooltip:AddLine("Picked up already:", .6, .6, .6) end
+		for _, q in ipairs(s.quests) do GameTooltip:AddLine(((q.level or 0) > 0 and ("[" .. q.level .. "] ") or "") .. q.title, 1, 1, 1, true) end
+		GameTooltip:AddLine("The x hides this one until you log in again. Settings turns these off.", .6, .6, .6, true)
+		GameTooltip:Show()
+	end)
+	f:SetScript("OnLeave", GameTooltip_Hide)
+	f.make:SetScript("OnClick", function() if f.need then browse.needMake(f.need) end end)
+	f.find:SetScript("OnClick", function() if f.need then browse.needFind(f.need) end end)
+	f.more:SetScript("OnClick", function() f.at = (f.at or 1) + 1 L.onChange() end)
+	f.close:SetScript("OnClick", function() if f.need then Q.hidden[f.need.key] = true end L.onChange() end)
+	f:Hide()
+
+	-- shows the bar (unless something else is up there) and returns the height it takes
+	function browse.paintNeeds(blocked)
+		local needs = not blocked and browse.needs() or {}
+		if #needs == 0 then f.need = false f:Hide() return 0 end
+		if (f.at or 1) > #needs then f.at = 1 end
+		local s = needs[f.at or 1]
+		f.need = s
+		f.icon:SetTexture(ICON[s.kind] or ICON.group)
+		f.title:SetText(GOLD .. browse.needTitle(s) .. "|r  " .. GREY .. (KIND[s.kind] or "") .. "|r")
+		f.line:SetText(browse.needLine(s))
+		local g, p = browse.needCount(s)
+		local t = {}
+		if g > 0 then t[#t + 1] = g .. (g == 1 and " group" or " groups") end
+		if p > 0 then t[#t + 1] = p .. (p == 1 and " player" or " players") end
+		f.count:SetText(#t > 0 and (GREEN .. table.concat(t, ", ") .. " listed|r") or (GREY .. "Nobody listed yet|r"))
+		local wait = s.missing ~= nil
+		if wait then f.count:SetText(s.have and (GREY .. ("You have %d of its %d quests|r"):format(s.have, s.have + #s.missing)) or "") end
+		f.find:SetShown(not wait) f.make:SetShown(not wait)
+		f.pick:SetShown(wait and Q.canPickUp(s))
+		f.map:SetShown(not wait and browse.entranceOf(s.acts) ~= nil)
+		f.more:SetShown(#needs > 1)
+		f.more:ClearAllPoints()
+		f.more:SetPoint("RIGHT", wait and f.pick or f.find, "LEFT", -4, 0)
+		f.more:SetText(("%d / %d"):format(f.at or 1, #needs))
+		f:Show()
+		return 88
+	end
+end)()
+
+-- --------------------------------------------------------------------------------------------
 -- tabs, refresh, slash
 
 -- --------------------------------------------------------------------------------------------
@@ -3314,6 +4043,8 @@ end
 -- the right with a reply box, and Invite / Ask to Join / Whisper buttons.
 
 local whispers = page("whispers")
+whispers.headerH = 58
+whispers.header:SetHeight(58)
 -- its own function: the file is at Lua's limit of 200 locals
 ;(function()
 	local W_ = whispers
@@ -3323,16 +4054,18 @@ local whispers = page("whispers")
 	title:SetText("Whispers")
 	local sub = W_.header:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-	sub:SetWidth(330)
 	sub:SetJustifyH("LEFT")
-	sub:SetText("Everyone you've whispered with since you logged in. People you know through OpenGroup come first.")
-	local ogOnly = CreateFrame("CheckButton", nil, W_.header, "UICheckButtonTemplate")
-	ogOnly:SetSize(22, 22)
-	ogOnly:SetPoint("BOTTOMRIGHT", -112, 6)
-	local ogLabel = W_.header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	ogLabel:SetPoint("LEFT", ogOnly, "RIGHT", 2, 1)
-	ogLabel:SetText("OpenGroup only")
-	ogOnly:SetScript("OnClick", function(self) db().whispersOG = self:GetChecked() and true or false W_.refresh() end)
+	sub:SetWordWrap(false)
+	sub:SetText("Your whispers since you logged in, OpenGroup players first.")
+	local ogOnly = W.segments(W_.header, { { "all", "Everyone", 70 }, { "og", "OpenGroup", 80 } },
+		function() return db().whispersOG == true and "og" or "all" end,
+		function(k) db().whispersOG = k == "og" W_.refresh() end,
+		function(k)
+			if k == "og" then return "OpenGroup", "Only people you met through OpenGroup." end
+			return "Everyone", "Everybody you've whispered with."
+		end)
+	ogOnly:SetPoint("TOPRIGHT", -4, -10)
+	sub:SetPoint("RIGHT", W_.header, "RIGHT", -8, 0)
 
 	-- left: the people
 	local listBox = CreateFrame("Frame", nil, W_.content, "WowScrollBoxList")
@@ -3421,6 +4154,27 @@ local whispers = page("whispers")
 	local count = W_.footer:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	count:SetPoint("CENTER")
 
+	-- no whispers at all: one message in the middle and a way on, not an empty list with dead buttons
+	local none = CreateFrame("Frame", nil, W_.content)
+	none:SetAllPoints()
+	none.art = none:CreateTexture(nil, "ARTWORK")
+	none.art:SetSize(64, 64)
+	none.art:SetPoint("CENTER", 0, 86)
+	none.art:SetTexture("Interface\\Icons\\INV_Letter_15")
+	none.art:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	none.art:SetAlpha(0.8)
+	none.text = none:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	none.text:SetPoint("TOP", none.art, "BOTTOM", 0, -14)
+	none.text:SetWidth(360)
+	none.text:SetSpacing(4)
+	none.text:SetText(GOLD .. "No whispers yet|r\n\nWhisper someone from Browse and the conversation shows up here next to what they're listed for, with Invite and Ask to Join in reach.")
+	none.go = CreateFrame("Button", nil, none, "UIPanelButtonTemplate")
+	none.go:SetSize(150, 26)
+	none.go:SetPoint("TOP", none.text, "BOTTOM", 0, -14)
+	none.go:SetText("Open Browse")
+	none.go:SetScript("OnClick", function() showPage("browse") end)
+	W_.none = none
+
 	local function listingOf(name) return (L.listings and L.listings[name]) or (L.nearby and L.nearby[name]) end
 	local function hhmm(t) return date and date("%H:%M", t) or "" end
 
@@ -3489,7 +4243,7 @@ local whispers = page("whispers")
 		reply:SetShown(sel ~= nil)
 		if not sel then
 			who:SetText("") whoLine:SetText("") whoClass:Hide()
-			empty:SetText(next(L.whispers) and "Pick someone on the left." or "No whispers yet this session.\n\nWhispers you send and get show up here, and so do people you message from Browse.")
+			empty:SetText(next(L.whispers) and "Pick someone on the left." or "")
 			empty:Show()
 			return
 		end
@@ -3503,7 +4257,7 @@ local whispers = page("whispers")
 		local peer = L.peers and L.peers[sel]
 		local shard = l and not l.src and l.shard or (peer and (peer.shard or 0) > 0 and peer.shard) or nil
 		if l and l.src == "finder" then bits[#bits + 1] = "Group Finder" elseif l and l.src == "chat" then bits[#bits + 1] = "LFG chat"
-		elseif shard then bits[#bits + 1] = "shard " .. shard end
+		elseif shard then bits[#bits + 1] = L.CHAN .. " " .. shard end
 		if not l and L.whisperLinked(sel) then bits[#bits + 1] = "through OpenGroup" end
 		whoLine:SetText((l and (GOLD .. L.titleOf(l) .. "|r  ") or "") .. GREY .. table.concat(bits, ", ") .. "|r")
 		local function hex(kind, fallback)
@@ -3521,7 +4275,10 @@ local whispers = page("whispers")
 	end
 
 	function W_.refresh()
-		ogOnly:SetChecked(db().whispersOG == true)
+		local any = next(L.whispers) ~= nil or sel ~= nil
+		none:SetShown(not any)
+		for _, x in ipairs({ listBox, listBar, divider, right, ogOnly }) do x:SetShown(any) end
+		ogOnly:Paint()
 		local list = L.whisperList(db().whispersOG == true)
 		listBox:SetDataProvider(CreateDataProvider(list), ScrollBoxConstants.RetainScrollPosition)
 		paintConversation()
@@ -3564,137 +4321,217 @@ end)()
 browse.openTell = openWhisper
 
 -- --------------------------------------------------------------------------------------------
--- FIND PLAYERS: a /who search built from an open spot (classes, levels, zone), the results in a
--- list, and one-click whispers: each press opens the chat box with /w and your message, and you
--- press Enter (one whisper per press, as the game allows). /who reaches every server, so this is
--- the way to people the Group Finder and Trade never show you.
+-- FIND PLAYERS: who's online right now, listed or not. Say what you need (a role or some classes),
+-- your levels and maybe a zone, and Search; invite them, or whisper them with your message filled in
+-- (you press Enter). It's a /who underneath: one class a search, one search a click, 50 names at most.
 
 local finder = page("find")
+finder.headerH = 104
 ;(function()
 	local F = finder
+	F.header:SetHeight(104)
+	F.role = "any"          -- "any", "tank", "heal", "dps", or "own" once classes are picked by hand
 	F.classes = {}          -- class tokens to search, taking turns one per Search click
 	F.turn = 0
 	F.results = {}
 	F.asked = {}            -- [name] = time we whispered them (this session)
+	F.invited = {}          -- [name] = time we invited them
 	F.pending = nil         -- the name whose whisper box we last opened
 	F.total = 0
+	F.covered = {}          -- { { class, n (how many matched) } } in search order
+	local BITS = { tank = 1, heal = 2, dps = 4 }
+	local function label(parent, text, font)
+		local t = parent:CreateFontString(nil, "ARTWORK", font or "GameFontNormalSmall")
+		t:SetText(text)
+		return t
+	end
+	local function button(parent, text, w, h)
+		local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+		b:SetSize(w, h or 22)
+		b:SetText(text)
+		return b
+	end
+	local function tip(b, title, text)
+		b:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText(type(title) == "function" and title() or title)
+			if text then GameTooltip:AddLine(text, 1, 1, 1, true) end
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+	end
 
-	-- header: class, levels, zone, name; the /who text it will run; Search
-	local classDD = W.dropdown(F.header, 150, "Any class", function(root)
-		root:CreateRadio("Any class", function() return #F.classes == 0 end, function() F.classes = {} F.paint() end)
-		local fac = UnitFactionGroup("player")
-		for _, cls in ipairs(L.roleClasses(0, fac)) do
-			root:CreateCheckbox(W.classColor(cls) .. W.className(cls) .. "|r", function() for _, c in ipairs(F.classes) do if c == cls then return true end end return false end,
-				function()
-					for i, c in ipairs(F.classes) do if c == cls then table.remove(F.classes, i) F.paint() return end end
-					F.classes[#F.classes + 1] = cls
-					F.paint()
-				end)
+	-- the classes searched for a role; none = every class (they can all do damage)
+	function F.classesFor(role)
+		if role == "any" or role == "own" or role == "dps" then return {} end
+		return L.roleClasses(BITS[role], UnitFactionGroup("player"))
+	end
+	-- the message, unless you've written your own
+	function F.autoMsg()
+		local who = "player"
+		if F.role == "tank" then who = "tank" elseif F.role == "heal" then who = "healer" elseif F.role == "dps" then who = "damage dealer"
+		elseif #F.classes == 1 then who = W.className(F.classes[1]) end
+		if L.mine then return ("Hi, we're looking for a %s for %s. Want to join?"):format(who, L.titleOf(L.mine)) end
+		return ("Hi, we're looking for a %s. Want to join?"):format(who)
+	end
+	local function changed()
+		F.turn = 0
+		if (db().findMsg or "") == "" then F.msg:SetText(F.autoMsg()) end
+		F.paint()
+	end
+	function F.setRole(role)
+		F.role, F.classes = role, F.classesFor(role)
+		changed()
+	end
+	function F.toggleClass(cls)
+		F.role = "own"
+		for i, c in ipairs(F.classes) do
+			if c == cls then
+				table.remove(F.classes, i)
+				if #F.classes == 0 then F.role = "any" end
+				return changed()
+			end
 		end
-	end)
-	classDD:SetPoint("TOPLEFT", 0, -4)
+		F.classes[#F.classes + 1] = cls
+		changed()
+	end
+
+	-- first row: the role, and Search
+	local need = label(F.header, "I need")
+	need:SetPoint("TOPLEFT", 6, -13)
+	F.roles = W.segments(F.header, { { "any", "Anyone", 62 }, { "tank", "Tank", 52 }, { "heal", "Healer", 58 }, { "dps", "Damage", 64 } },
+		function() return F.role end, F.setRole,
+		function(k)
+			if k == "any" then return "Anyone", "Every class." end
+			if k == "dps" then return "Damage", "Every class can do it, so this looks for all of them. Click class icons below for only some." end
+			return k == "tank" and "Tank" or "Healer", "Picks the classes that can do it. Click the class icons below to change them."
+		end)
+	F.roles:SetPoint("TOPLEFT", 52, -8)
+	local search = button(F.header, "Search", 156, 24)
+	search:SetPoint("TOPRIGHT", -4, -7)
+	F.searchBtn = search
+	tip(search, function() return search:GetText() end, "Looks for players who are online right now, listed or not. The game searches one class per click and shows 50 names at most, so with several classes each click does the next one.")
+
+	-- second row: the classes, as icons
+	F.classBtns = {}
+	local function buildClasses()
+		for i, cls in ipairs(L.roleClasses(0, UnitFactionGroup("player"))) do
+			local b = CreateFrame("Button", nil, F.header)
+			b:SetSize(28, 28)
+			b:SetPoint("TOPLEFT", 6 + (i - 1) * 33, -38)
+			b.cls = cls
+			b.icon = b:CreateTexture(nil, "ARTWORK")
+			b.icon:SetPoint("TOPLEFT", 2, -2) b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+			W.setClassIcon(b.icon, cls)
+			-- (round, like the icons: a gold disc behind, showing as a thin ring)
+			b.ring = b:CreateTexture(nil, "BACKGROUND")
+			b.ring:SetAllPoints()
+			b.ring:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+			b.ring:SetVertexColor(1, 0.78, 0.2, 1)
+			b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+			b.hl:SetAllPoints()
+			b.hl:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+			b.hl:SetVertexColor(1, 0.9, 0.6, 0.2)
+			b:SetScript("OnClick", function(self) W.sound("IG_MAINMENU_OPTION_CHECKBOX_ON") F.toggleClass(self.cls) end)
+			tip(b, W.classColor(cls) .. W.className(cls) .. "|r", "Click to add or remove.")
+			F.classBtns[i] = b
+		end
+		F.names = label(F.header, "", "GameFontHighlightSmall")
+		F.names:SetPoint("LEFT", F.classBtns[#F.classBtns], "RIGHT", 10, 0)
+		F.names:SetPoint("RIGHT", F.header, "RIGHT", -6, 0)
+		F.names:SetJustifyH("LEFT")
+		F.names:SetWordWrap(false)
+	end
+
+	-- third row: levels, zone, name
 	local function box(w, hint)
 		local e = CreateFrame("EditBox", nil, F.header, "InputBoxTemplate")
 		e:SetSize(w, 20)
 		e:SetAutoFocus(false)
 		e:SetScript("OnEscapePressed", e.ClearFocus)
-		e:SetScript("OnEnterPressed", e.ClearFocus)
+		e:SetScript("OnEnterPressed", function(self) self:ClearFocus() F.searchClick() end)
 		e.ph = e:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 		e.ph:SetPoint("LEFT", 2, 0)
 		e.ph:SetText(hint)
 		e:HookScript("OnTextChanged", function(self) self.ph:SetShown(self:GetText() == "") F.paint() end)
 		return e
 	end
-	local lvlLabel = F.header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	lvlLabel:SetPoint("LEFT", classDD, "RIGHT", 12, 0)
-	lvlLabel:SetText("Level")
-	F.min = box(30, "")
-	F.min:SetPoint("LEFT", lvlLabel, "RIGHT", 8, 0)
+	local lvlLabel = label(F.header, "Level")
+	lvlLabel:SetPoint("TOPLEFT", 6, -80)
+	F.min = box(28, "")
+	F.min:SetPoint("LEFT", lvlLabel, "RIGHT", 10, 0)
 	F.min:SetNumeric(true) F.min:SetMaxLetters(2)
-	local dash = F.header:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-	dash:SetPoint("LEFT", F.min, "RIGHT", 4, 0)
-	dash:SetText("-")
-	F.max = box(30, "")
-	F.max:SetPoint("LEFT", dash, "RIGHT", 8, 0)
+	local to = label(F.header, "to")
+	to:SetPoint("LEFT", F.min, "RIGHT", 5, 0)
+	F.max = box(28, "")
+	F.max:SetPoint("LEFT", to, "RIGHT", 10, 0)
 	F.max:SetNumeric(true) F.max:SetMaxLetters(2)
-	F.zone = box(130, "any zone")
-	F.zone:SetPoint("TOPLEFT", classDD, "BOTTOMLEFT", 6, -8)
-	local here = CreateFrame("Button", nil, F.header, "UIPanelButtonTemplate")
-	here:SetSize(70, 20)
-	here:SetPoint("LEFT", F.zone, "RIGHT", 6, 0)
-	here:SetText("My zone")
-	here:SetScript("OnClick", function() F.zone:SetText(GetZoneText and GetZoneText() or "") end)
-	F.name = box(110, "name (optional)")
-	F.name:SetPoint("LEFT", here, "RIGHT", 10, 0)
-	local search = CreateFrame("Button", nil, F.header, "UIPanelButtonTemplate")
-	search:SetSize(130, 24)
-	search:SetPoint("TOPRIGHT", -4, -4)
-	local clearBtn = CreateFrame("Button", nil, F.header, "UIPanelButtonTemplate")
-	clearBtn:SetSize(60, 24)
-	clearBtn:SetPoint("TOPRIGHT", search, "BOTTOMRIGHT", 0, -4)
-	clearBtn:SetText("Clear")
-	clearBtn:SetScript("OnClick", function() if F.clear then F.clear() end end)
-	search:SetText("Search")
-	F.preview = F.header:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-	F.preview:SetPoint("TOPLEFT", F.zone, "BOTTOMLEFT", -6, -8)
-	F.preview:SetPoint("RIGHT", F.header, "RIGHT", -8, 0)
-	F.preview:SetJustifyH("LEFT")
-	F.preview:SetWordWrap(false)
+	F.zone = box(118, "Any zone")
+	F.zone:SetPoint("LEFT", F.max, "RIGHT", 20, 0)
+	local function myZone() F.zone:SetText(GetZoneText and GetZoneText() or "") end
+	local here = button(F.header, "My zone", 66, 20)
+	here:SetPoint("LEFT", F.zone, "RIGHT", 4, 0)
+	here:SetScript("OnClick", myZone)
+	F.name = box(110, "Any name")
+	F.name:SetPoint("LEFT", here, "RIGHT", 16, 0)
 
 	-- the query for the next Search click: one class at a time when several are ticked
+	function F.nextClass() return #F.classes > 0 and F.classes[(F.turn % #F.classes) + 1] or nil end
 	function F.query()
-		local cls = #F.classes > 0 and F.classes[(F.turn % #F.classes) + 1] or nil
+		local cls = F.nextClass()
 		return L.whoQuery({ class = cls and W.className(cls) or nil, min = F.min:GetText(), max = F.max:GetText(), zone = F.zone:GetText(), name = F.name:GetText() })
 	end
 
-	-- results
-	local cols = F.content:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	cols:SetPoint("TOPLEFT", 16, -8)
-	cols:SetText("Name                                   Lvl    Class              Zone                       Guild")
-	cols:Hide()
-	F.notice = F.content:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	F.notice:SetPoint("TOPLEFT", 14, -8)
-	F.notice:SetPoint("RIGHT", F.content, "RIGHT", -200, 0)
+	-- above the list: how many, and how to narrow it when the game cut it off at 50
+	F.notice = label(F.content, "")
+	F.notice:SetPoint("TOPLEFT", 14, -11)
+	F.notice:SetPoint("RIGHT", F.content, "RIGHT", -220, 0)
 	F.notice:SetJustifyH("LEFT")
-	local narrowZone = CreateFrame("Button", nil, F.content, "UIPanelButtonTemplate")
-	narrowZone:SetSize(90, 20)
-	narrowZone:SetPoint("TOPRIGHT", -112, -4)
-	narrowZone:SetText("My zone")
-	narrowZone:SetScript("OnClick", function() F.zone:SetText(GetZoneText and GetZoneText() or "") end)
-	local narrowLvl = CreateFrame("Button", nil, F.content, "UIPanelButtonTemplate")
-	narrowLvl:SetSize(96, 20)
-	narrowLvl:SetPoint("TOPRIGHT", -12, -4)
-	narrowLvl:SetText("Split levels")
+	F.notice:SetWordWrap(false)
+	local clearBtn = button(F.content, "Clear", 56, 20)
+	clearBtn:SetPoint("TOPRIGHT", -10, -6)
+	clearBtn:SetScript("OnClick", function() F.clear() end)
+	local narrowLvl = button(F.content, "Fewer levels", 92, 20)
+	narrowLvl:SetPoint("RIGHT", clearBtn, "LEFT", -4, 0)
 	narrowLvl:SetScript("OnClick", function()
 		local lo, hi = P.int(F.min:GetText(), 1, 200), P.int(F.max:GetText(), 1, 200)
 		if lo and hi and hi > lo then F.max:SetText(tostring(math.floor((lo + hi) / 2))) end
 	end)
+	tip(narrowLvl, "Fewer levels", "Halves the level range, so the next search shows people this one cut off.")
 	local list = CreateFrame("Frame", nil, F.content, "WowScrollBoxList")
-	list:SetPoint("TOPLEFT", 6, -30)
+	list:SetPoint("TOPLEFT", 6, -32)
 	list:SetPoint("BOTTOMRIGHT", -24, 6)
 	local bar = CreateFrame("EventFrame", nil, F.content, "MinimalScrollBar")
 	bar:SetPoint("TOPLEFT", list, "TOPRIGHT", 6, 0)
 	bar:SetPoint("BOTTOMLEFT", list, "BOTTOMRIGHT", 6, 0)
-	F.empty = F.content:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-	F.empty:SetPoint("CENTER", 0, 20)
-	F.empty:SetWidth(360)
+	F.none = CreateFrame("Frame", nil, F.content)
+	F.none:SetAllPoints()
+	F.none.art = F.none:CreateTexture(nil, "ARTWORK")
+	F.none.art:SetSize(64, 64)
+	F.none.art:SetPoint("CENTER", 0, 70)
+	F.none.art:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_03")
+	F.none.art:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	F.none.art:SetAlpha(0.8)
+	F.empty = F.none:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	F.empty:SetPoint("TOP", F.none.art, "BOTTOM", 0, -14)
+	F.empty:SetWidth(380)
 	F.empty:SetSpacing(4)
-	F.empty:SetText("Pick a class and levels, then click Search. /who looks across every server, so this finds people the Group Finder and chat channels don't show you.")
 
-	-- footer: the message and Whisper next
+	-- footer, once there's someone to write to: the message, and the next person on the list
+	local msgLabel = label(F.footer, "Message")
+	msgLabel:SetPoint("LEFT", 6, 0)
 	F.msg = CreateFrame("EditBox", nil, F.footer, "InputBoxTemplate")
-	F.msg:SetPoint("LEFT", 8, 0)
-	F.msg:SetPoint("RIGHT", F.footer, "RIGHT", -150, 0)
+	F.msg:SetPoint("LEFT", msgLabel, "RIGHT", 12, 0)
+	F.msg:SetPoint("RIGHT", F.footer, "RIGHT", -140, 0)
 	F.msg:SetHeight(22)
 	F.msg:SetAutoFocus(false)
 	F.msg:SetMaxLetters(200)
 	F.msg:SetScript("OnEscapePressed", F.msg.ClearFocus)
 	F.msg:SetScript("OnEnterPressed", F.msg.ClearFocus)
 	F.msg:HookScript("OnTextChanged", function(self, user) if user then db().findMsg = self:GetText() end end)
-	local nextBtn = CreateFrame("Button", nil, F.footer, "UIPanelButtonTemplate")
-	nextBtn:SetSize(130, 24)
+	local nextBtn = button(F.footer, "Whisper next", 126, 24)
 	nextBtn:SetPoint("RIGHT", 0, 0)
-	nextBtn:SetText("Whisper next")
+	tip(nextBtn, "Whisper next", "Opens a whisper to the next person on the list with this message in it. Press Enter to send it.")
 
 	-- who's worth whispering: not you, not ignored, not asked yet, not an OpenGroup player
 	-- (they already get your listing)
@@ -3713,6 +4550,13 @@ local finder = page("find")
 		if browse.openTell then browse.openTell(name, F.msg:GetText()) end
 		F.paint()
 	end
+	function F.invite(info)
+		local inv = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+		if not inv then return end
+		inv(info.fullName)
+		F.invited[L.short(info.fullName)] = time()
+		F.paint()
+	end
 	L.onWhisperSent = function(name)
 		if F.pending and L.short(name) == F.pending then F.pending = nil end
 		for _, info in ipairs(F.results) do
@@ -3721,158 +4565,188 @@ local finder = page("find")
 		if F.content:IsShown() then F.paint() end
 	end
 
+	-- a card per player: class, name and level, where they are; Invite and Whisper
 	local view = CreateScrollBoxListLinearView()
-	view:SetElementExtent(22)
+	view:SetElementExtent(44)
 	view:SetElementInitializer("Button", function(row, info)
 		if not row.built then
+			row.bg = row:CreateTexture(nil, "BACKGROUND")
+			row.bg:SetPoint("TOPLEFT", 0, -1) row.bg:SetPoint("BOTTOMRIGHT", 0, 1)
+			W.gradient(row.bg, 0.14, 0.1, 0.055, 0.92, 0.07, 0.055, 0.04, 0.92)
 			row.hl = row:CreateTexture(nil, "HIGHLIGHT")
-			row.hl:SetAllPoints()
+			row.hl:SetAllPoints(row.bg)
 			row.hl:SetColorTexture(1, 0.9, 0.6, 0.08)
-			local function fs(x, w, font)
-				local f = row:CreateFontString(nil, "ARTWORK", font or "GameFontHighlightSmall")
-				f:SetPoint("LEFT", x, 0)
-				f:SetWidth(w)
-				f:SetJustifyH("LEFT")
-				f:SetWordWrap(false)
-				return f
-			end
-			row.name = fs(8, 150, "GameFontNormal")
-			row.lvl = fs(162, 26)
-			row.class = fs(192, 66)
-			row.zone = fs(262, 110)
-			row.guild = fs(376, 90)
+			row.cls = row:CreateTexture(nil, "ARTWORK")
+			row.cls:SetSize(28, 28)
+			row.cls:SetPoint("LEFT", 9, 0)
+			row.tell = button(row, "Whisper", 74)
+			row.tell:SetPoint("RIGHT", -8, 0)
+			row.tell:SetScript("OnClick", function(self) F.whisper(self:GetParent().info) end)
+			row.inv = button(row, "Invite", 62)
+			row.inv:SetPoint("RIGHT", row.tell, "LEFT", -4, 0)
+			row.inv:SetScript("OnClick", function(self) F.invite(self:GetParent().info) end)
 			row.badge = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-			row.badge:SetPoint("RIGHT", -72, 0)
-			row.btn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-			row.btn:SetSize(64, 18)
-			row.btn:SetPoint("RIGHT", -4, 0)
-			row.btn:SetText("Whisper")
-			row.btn:SetScript("OnClick", function(self) F.whisper(self:GetParent().info) end)
+			row.badge:SetPoint("RIGHT", row.inv, "LEFT", -10, 0)
+			row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+			row.name:SetPoint("TOPLEFT", 46, -7)
+			row.name:SetPoint("RIGHT", row.badge, "LEFT", -8, 0)
+			row.name:SetJustifyH("LEFT")
+			row.name:SetWordWrap(false)
+			row.sub = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+			row.sub:SetPoint("BOTTOMLEFT", 46, 8)
+			row.sub:SetPoint("RIGHT", row.badge, "LEFT", -8, 0)
+			row.sub:SetJustifyH("LEFT")
+			row.sub:SetWordWrap(false)
 			row:RegisterForClicks("RightButtonUp")
 			row:SetScript("OnClick", function(self) if browse.personMenu then browse.personMenu(self, L.short(self.info.fullName), nil) end end)
 			row.built = true
 		end
 		row.info = info
 		local name = L.short(info.fullName)
+		local me = L.isMe(name)
+		row.cls:SetShown(W.setClassIcon(row.cls, info.filename) and true or false)
 		row.name:SetText(W.classColor(info.filename) .. name .. "|r")
-		row.lvl:SetText(tostring(info.level or ""))
-		row.class:SetText(info.classStr or "")
-		row.zone:SetText(info.area or "")
-		row.guild:SetText(info.fullGuildName and info.fullGuildName ~= "" and ("<" .. info.fullGuildName .. ">") or "")
+		local guild = info.fullGuildName
+		row.sub:SetText(("Level %s %s"):format(tostring(info.level or "?"), info.classStr or "") .. GREY
+			.. ((info.area or "") ~= "" and ("   " .. info.area) or "") .. ((guild or "") ~= "" and ("   <" .. guild .. ">") or "") .. "|r")
 		local badge = ""
-		if L.peers[name] then badge = GREEN .. "OpenGroup|r"
-		elseif F.asked[name] then badge = GREY .. "asked " .. date("%H:%M", F.asked[name]) .. "|r"
-		elseif F.pending == name then badge = GOLD .. "press Enter|r" end
+		if me then badge = GREY .. "you|r"
+		elseif F.pending == name then badge = GOLD .. "press Enter to send|r"
+		elseif F.invited[name] then badge = GREEN .. "invited|r"
+		elseif F.asked[name] then badge = GREY .. "whispered " .. date("%H:%M", F.asked[name]) .. "|r"
+		elseif L.peers[name] then badge = GREEN .. "has OpenGroup|r" end
 		row.badge:SetText(badge)
-		row:SetAlpha(F.skip(info) and 0.55 or 1)
+		row.inv:SetShown(not me) row.tell:SetShown(not me)
+		row:SetAlpha((me or (F.asked[name] and not F.invited[name])) and 0.6 or 1)
 	end)
 	ScrollUtil.InitScrollBoxListWithScrollBar(list, bar, view)
 
+	local function coveredClass(cls)
+		for _, c in ipairs(F.covered) do if c.class == cls then return c end end
+	end
 	function F.paint()
-		classDD:SetLabel(#F.classes == 0 and "Any class" or #F.classes == 1 and W.className(F.classes[1]) or (#F.classes .. " classes"))
-		-- the button names the class this click will look for
-		if #F.classes > 1 then
-			search:SetText(("%s (%d of %d)"):format(W.className(F.nextClass()), (F.turn % #F.classes) + 1, #F.classes))
-		else
-			search:SetText("Search")
+		if #F.classBtns == 0 then buildClasses() end
+		F.roles:Paint()
+		local names, any = {}, #F.classes == 0
+		for _, b in ipairs(F.classBtns) do
+			local on = false
+			for _, c in ipairs(F.classes) do if c == b.cls then on = true end end
+			if on then names[#names + 1] = W.className(b.cls) end
+			b.ring:SetShown(on)
+			b.icon:SetDesaturated(not on and not any)
+			b.icon:SetAlpha((on or any) and 1 or 0.4)
 		end
-		local q = F.query()
-		F.preview:SetText("/who " .. (q ~= "" and q or "(everyone)") .. (#F.classes > 1 and (GREY .. "   (one class per Search)|r") or ""))
+		F.names:SetText(any and (GREY .. "Every class|r") or table.concat(names, ", "))
+		-- with several classes each click takes the next: say which
+		local left = 0
+		for _, c in ipairs(F.classes) do if not coveredClass(c) then left = left + 1 end end
+		search:SetText(F.searching and "Searching..." or #F.covered == 0 and "Search"
+			or (left > 0 and #F.classes > 1 and ("Next: " .. W.className(F.nextClass()))) or "Search again")
 		local shown = {}
 		for _, info in ipairs(F.results) do if not L.ignored(L.short(info.fullName)) then shown[#shown + 1] = info end end
 		list:SetDataProvider(CreateDataProvider(shown), ScrollBoxConstants.RetainScrollPosition)
 		local full = F.total >= 50
-		-- per class searched so far: "Warrior 50+ (narrow it), Druid 12"
 		local parts = {}
 		for _, c in ipairs(F.covered) do
-			parts[#parts + 1] = (c.class and W.className(c.class) or "Everyone") .. " " .. (c.n >= 50 and (GOLD .. "50+ (narrow it)|r") or tostring(c.n))
+			parts[#parts + 1] = (c.class and W.className(c.class) or "Everyone") .. " " .. (c.n >= 50 and (GOLD .. "50+|r") or tostring(c.n))
 		end
-		F.notice:SetText(F.searching and (GREY .. "Searching...|r")
-			or (#parts > 1 and (GREY .. #shown .. " players:|r " .. table.concat(parts, ", ")))
-			or full and (GOLD .. "50 shown (the most /who gives). Narrow the search:|r")
-			or (#shown > 0 and (GREY .. #shown .. " found|r") or ""))
-		narrowZone:SetShown(full and not F.searching) narrowLvl:SetShown(full and not F.searching)
-		F.empty:SetShown(#shown == 0 and not F.searching)
+		F.notice:SetText(#shown == 0 and ""
+			or #parts > 1 and (table.concat(parts, ", "))
+			or full and (GOLD .. "50 shown, the most the game gives|r")
+			or (#shown .. (#shown == 1 and " player online" or " players online")))
+		narrowLvl:SetShown(#shown > 0 and full and not F.searching)
+		clearBtn:SetShown(#shown > 0)
+		F.none:SetShown(#shown == 0)
+		if F.searching then F.empty:SetText(GOLD .. "Searching...|r")
+		elseif F.failed then F.empty:SetText(GOLD .. "The game didn't answer|r\n\nIt only allows a search every few seconds. Wait a moment and click Search again.")
+		elseif #F.covered > 0 then
+			F.empty:SetText(GOLD .. "Nobody online matches|r\n\n" .. (left > 0 and #F.classes > 1 and ("Click " .. GOLD .. "Next: " .. W.className(F.nextClass()) .. "|r to look for the next class.")
+				or "Try more levels, another class, or any zone."))
+		else F.empty:SetText(GOLD .. "Find players for your group|r\n\nPick a role or some classes and click Search. It finds people who are online right now, even if they aren't looking for a group anywhere.") end
+		F.footer:SetShown(#shown > 0 and db().tab == "find")
 		local nxt = F.nextTarget()
 		nextBtn:SetEnabled(nxt ~= nil)
 		nextBtn:SetText(nxt and "Whisper next" or "Nobody left")
 	end
 
-	-- A /who looks for one class, and the game allows one per click: with several classes ticked,
-	-- each Search click takes the next one and its players join the list (no repeats). Changing
-	-- the levels, zone or name starts a new list; so does Clear.
-	F.covered = {}           -- { { class, n (how many matched), shown } } in search order
+	-- Changing the levels, zone, name or classes starts a new list at the next search; so does Clear.
 	function F.base()
 		local cls = {}
 		for _, c in ipairs(F.classes) do cls[#cls + 1] = c end
 		table.sort(cls)
 		return table.concat({ F.min:GetText(), F.max:GetText(), F.zone:GetText(), F.name:GetText(), table.concat(cls, ",") }, "|")
 	end
-	function F.clear() F.results, F.total, F.covered, F.lastBase = {}, 0, {}, nil F.paint() end
-	function F.nextClass() return #F.classes > 0 and F.classes[(F.turn % #F.classes) + 1] or nil end
+	function F.clear() F.results, F.total, F.covered, F.lastBase, F.turn, F.failed = {}, 0, {}, nil, 0, nil F.paint() end
 	function F.merge(list2, n, cls)
 		local seen = {}
 		for _, info in ipairs(F.results) do seen[info.fullName] = true end
 		for _, info in ipairs(list2 or {}) do
 			if not seen[info.fullName] then seen[info.fullName] = true F.results[#F.results + 1] = info end
 		end
-		F.covered[#F.covered + 1] = { class = cls, n = n or 0, shown = #(list2 or {}) }
+		local c = coveredClass(cls)
+		if c then c.n = n or 0 else F.covered[#F.covered + 1] = { class = cls, n = n or 0 } end
 		F.total = n or 0
 	end
 	function F.searchClick()
 		if InCombatLockdown and InCombatLockdown() then UIErrorsFrame:AddMessage("Not in combat.", 1, .1, .1) return end
 		local base = F.base()
-		if base ~= F.lastBase then F.results, F.covered, F.lastBase = {}, {}, base end
+		if base ~= F.lastBase then F.results, F.covered, F.lastBase, F.total = {}, {}, base, 0 end
 		local q = F.query()
 		local cls = F.nextClass()
-		F.searching = true
+		F.searching, F.failed = true, nil
 		-- one click-only call: this click's /who (no Group Finder search alongside)
 		local ok = L.scan.find(q, function(list2, n)
 			F.searching = false
+			if base ~= F.lastBase then F.paint() return end   -- (cleared or changed meanwhile)
+			if list2 == nil then
+				-- no answer: this class is still to do
+				F.failed = true
+				if #F.classes > 1 and F.turn > 0 then F.turn = F.turn - 1 end
+				F.paint()
+				return
+			end
 			F.merge(list2, n, cls)
 			-- quietly ask who runs OpenGroup (within the usual hello limits)
-			for _, info in ipairs(list2 or {}) do L.probe(L.short(info.fullName), "find") end
+			for _, info in ipairs(list2) do L.probe(L.short(info.fullName), "find") end
 			F.paint()
 		end)
-		if not ok then F.searching = false UIErrorsFrame:AddMessage("A search is already running.", 1, .82, 0) end
-		if #F.classes > 1 then F.turn = F.turn + 1 end
+		if not ok then
+			F.searching = false
+			UIErrorsFrame:AddMessage("A search is already running.", 1, .82, 0)
+		elseif #F.classes > 1 then F.turn = F.turn + 1 end
 		F.paint()
 	end
 	search:SetScript("OnClick", F.searchClick)
 	nextBtn:SetScript("OnClick", function() local info = F.nextTarget() if info then F.whisper(info) end end)
 
-	-- open on a spot: its classes (or the classes that can fill its role), its levels (or the
-	-- activity's range, else yours give or take 3), and a message from your listing
-	function F.open(spot)
+	-- the levels of what you're listing, else yours give or take 3
+	local function levels()
 		local lvl = UnitLevel("player") or 1
-		local fac = UnitFactionGroup("player")
+		local acts = (L.mine and L.mine.acts) or {}
+		local i = acts[1] and A.get(acts[1])
+		if i and (i.min or 0) > 0 then return i.min, i.max end
+		return math.max(1, lvl - 3), math.min(60, lvl + 3)
+	end
+	-- open on a spot: its class (or its role's), its levels, and a message from your listing
+	function F.open(spot)
 		if spot then
-			F.classes = spot.class and { spot.class } or ((spot.role or 0) ~= 0 and L.roleClasses(spot.role, fac) or {})
+			F.role = spot.class and "own" or spot.role == 1 and "tank" or spot.role == 2 and "heal" or spot.role == 4 and "dps" or "any"
+			F.classes = spot.class and { spot.class } or F.classesFor(F.role)
+			F.turn = 0
 		end
-		local lo, hi = spot and spot.min, spot and spot.max
-		if not (lo or hi) then
-			local acts = (L.mine and L.mine.acts) or (type(db().draft) == "table" and db().draft.acts) or {}
-			local i = acts[1] and A.get(acts[1])
-			if i and (i.min or 0) > 0 then lo, hi = i.min, i.max end
-		end
-		lo, hi = lo or math.max(1, lvl - 3), hi or math.min(60, lvl + 3)
+		local lo, hi = levels()
+		if spot and (spot.min or spot.max) then lo, hi = spot.min or lo, spot.max or hi end
 		F.min:SetText(tostring(lo)) F.max:SetText(tostring(hi))
-		local what = L.mine and L.titleOf(L.mine) or nil
-		local who = spot and (spot.class and W.className(spot.class) or ((spot.role or 0) ~= 0 and W.ROLE_NAME[spot.role]:lower())) or nil
-		local msg = db().findMsg
-		if not msg or msg == "" or spot then
-			msg = ("Hi, we're looking for a %s%s. Want to join?"):format(who or "player", what and (" for " .. what) or "")
-		end
-		F.msg:SetText(msg)
+		if spot or (db().findMsg or "") == "" then F.msg:SetText(F.autoMsg()) end
 		if not win:IsShown() then win:Show() end
 		showPage("find")
 		F.paint()
 	end
 	F.onShow = function()
-		if F.msg:GetText() == "" then F.msg:SetText(db().findMsg or "Hi, want to join our group?") end
+		if F.msg:GetText() == "" then F.msg:SetText((db().findMsg or "") ~= "" and db().findMsg or F.autoMsg()) end
 		if F.min:GetText() == "" then
-			local lvl = UnitLevel("player") or 1
-			F.min:SetText(tostring(math.max(1, lvl - 3))) F.max:SetText(tostring(math.min(60, lvl + 3)))
+			local lo, hi = levels()
+			F.min:SetText(tostring(lo)) F.max:SetText(tostring(hi))
 		end
 		F.paint()
 	end
@@ -3886,42 +4760,46 @@ local chatPage = page("chat")
 ;(function()
 	local C = chatPage
 	local Nb = OpenGroup_Nearby
-	-- a short header: the search row and the status line, then the list
-	C.headerH = 52
+	-- two header rows: the search box, then what to show; the count is in the footer
+	C.headerH = 66
+	C.header:SetHeight(66)
 	C.search = ""
 	local function flag(key, default) local v = db()[key] if v == nil then return default end return v end
 
 	local box = CreateFrame("EditBox", nil, C.header, "SearchBoxTemplate")
-	box:SetSize(220, 22)
-	box:SetPoint("TOPLEFT", 8, -8)
+	box:SetHeight(22)
+	box:SetPoint("TOPLEFT", 12, -7)
+	box:SetPoint("RIGHT", C.header, "RIGHT", -4, 0)
 	box:SetAutoFocus(false)
-	if box.Instructions then box.Instructions:SetText("Search, e.g. arcanite or BRD") end
+	W.hint(box, "Search an item, a dungeon or a player")
 	box:HookScript("OnTextChanged", function(self)
 		local t = (self:GetText() or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
 		if t ~= C.search then C.search = t C.refresh() end
 	end)
-	local function check(label, key, x, tip)
-		local cb = CreateFrame("CheckButton", nil, C.header, "UICheckButtonTemplate")
-		cb:SetSize(22, 22)
-		cb:SetPoint("LEFT", box, "RIGHT", x, 0)
-		local l = C.header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-		l:SetPoint("LEFT", cb, "RIGHT", 2, 1)
-		l:SetText(label)
-		cb:SetScript("OnShow", function(self) self:SetChecked(flag(key, true)) end)
-		cb:SetScript("OnClick", function(self) db()[key] = self:GetChecked() and true or false C.refresh() end)
-		if tip then
-			cb:SetScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_BOTTOM") GameTooltip:SetText(label) GameTooltip:AddLine(tip, 1, 1, 1, true) GameTooltip:Show() end)
-			cb:SetScript("OnLeave", GameTooltip_Hide)
-		end
-		return cb
-	end
-	check("LFG", "chatShowLFG", 14)
-	check("Trade", "chatShowTrade", 64)
-	check("Mine", "chatShowMine", 124, "Lines from your own chat number, which you also see in your chat window.")
-	C.status = C.header:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-	C.status:SetPoint("TOPLEFT", box, "BOTTOMLEFT", -4, -6)
-	C.status:SetPoint("RIGHT", C.header, "RIGHT", -8, 0)
-	C.status:SetJustifyH("LEFT")
+	C.kinds = W.segments(C.header, { { "all", "All", 46 }, { "l", "Groups", 60 }, { "t", "Trade", 56 } },
+		function()
+			local lfg, trade = flag("chatShowLFG", true), flag("chatShowTrade", true)
+			return lfg == trade and "all" or lfg and "l" or "t"
+		end,
+		function(k) db().chatShowLFG, db().chatShowTrade = k ~= "t", k ~= "l" C.refresh() end,
+		function(k)
+			if k == "l" then return "Groups", "LookingForGroup chat, and group posts made in Trade." end
+			if k == "t" then return "Trade", "Things for sale, things wanted and crafters." end
+			return "All", "Group posts and trade."
+		end)
+	C.kinds:SetPoint("TOPLEFT", 6, -37)
+	C.whose = W.segments(C.header, { { "all", "All chats", 72 }, { "other", "Not in my chat", 98 } },
+		function() return flag("chatShowMine", true) and "all" or "other" end,
+		function(k) db().chatShowMine = k == "all" C.refresh() end,
+		function(k)
+			if k == "other" then return "Not in my chat", "Hides the lines you already get in your own chat window." end
+			return "All chats", "Your own chat's lines too."
+		end)
+	C.whose:SetPoint("LEFT", C.kinds, "RIGHT", 10, 0)
+	C.status = C.footer:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	C.status:SetPoint("LEFT", 8, 0)
+	C.status:SetPoint("RIGHT", -8, 0)
+	C.status:SetWordWrap(false)
 
 	local list = CreateFrame("Frame", nil, C.content, "WowScrollBoxList")
 	list:SetPoint("TOPLEFT", 6, -6)
@@ -3929,44 +4807,87 @@ local chatPage = page("chat")
 	local bar = CreateFrame("EventFrame", nil, C.content, "MinimalScrollBar")
 	bar:SetPoint("TOPLEFT", list, "TOPRIGHT", 6, 0)
 	bar:SetPoint("BOTTOMLEFT", list, "BOTTOMRIGHT", 6, 0)
-	C.empty = C.content:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-	C.empty:SetPoint("CENTER", 0, 20)
+	C.none = CreateFrame("Frame", nil, C.content)
+	C.none:SetAllPoints()
+	C.none.art = C.none:CreateTexture(nil, "ARTWORK")
+	C.none.art:SetSize(64, 64)
+	C.none.art:SetPoint("CENTER", 0, 86)
+	C.none.art:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
+	C.none.art:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	C.none.art:SetAlpha(0.8)
+	C.empty = C.none:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	C.empty:SetPoint("TOP", C.none.art, "BOTTOM", 0, -14)
 	C.empty:SetWidth(380)
 	C.empty:SetSpacing(4)
+	C.none.all = CreateFrame("Button", nil, C.none, "UIPanelButtonTemplate")
+	C.none.all:SetSize(150, 26)
+	C.none.all:SetPoint("TOP", C.empty, "BOTTOM", 0, -14)
+	C.none.all:SetText("Show everything")
+	C.none.all:SetScript("OnClick", function()
+		db().chatShowLFG, db().chatShowTrade, db().chatShowMine = nil, nil, nil
+		C.search = ""
+		box:SetText("")
+		C.refresh()
+	end)
 
-	local function label(e)
-		if e.mine then return GREY .. "Here|r" end
-		return (e.kind == "t" and "|cffffc0a0Trade " or "|cffa0d0ffLFG ") .. e.chan .. "|r"
+	-- each line is a small card: who, what kind and from where on top, the whole message under it
+	local function where(e)
+		local from = e.mine and "your chat" or (tonumber(e.chan) or 0) > 0 and (L.CHAN .. " " .. e.chan) or "another chat"
+		return (e.group and (GOLD .. "Group|r") or e.kind == "t" and "|cffffc0a0Trade|r" or "|cffa0d0ffLFG|r") .. GREY .. "  " .. from .. "|r"
+	end
+	-- a card is as tall as its message needs (three lines at most), measured once per width
+	local ruler = C.content:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	ruler:SetPoint("TOPLEFT", C.content, "BOTTOMLEFT", 0, -2000)
+	ruler:SetAlpha(0)
+	ruler:SetJustifyH("LEFT")
+	if ruler.SetMaxLines then ruler:SetMaxLines(3) end
+	local heights, heightsFor = setmetatable({}, { __mode = "k" }), nil
+	local function textWidth() local w = list:GetWidth() return (type(w) == "number" and w > 100 and w or 540) - 24 end
+	function C.cardHeight(e)
+		local w = textWidth()
+		if w ~= heightsFor then
+			heightsFor = w
+			for k in pairs(heights) do heights[k] = nil end
+			ruler:SetWidth(w)
+		end
+		if not heights[e] then
+			ruler:SetText(Nb.unpackLinks(e.text))
+			local h = ruler:GetStringHeight()
+			heights[e] = 32 + math.ceil(type(h) == "number" and h > 0 and h or 14)
+		end
+		return heights[e]
 	end
 	local view = CreateScrollBoxListLinearView()
-	view:SetElementExtent(20)
+	view:SetElementExtentCalculator(function(_, e) return C.cardHeight(e) end)
 	view:SetElementInitializer("Button", function(row, e)
 		if not row.built then
+			row.bg = row:CreateTexture(nil, "BACKGROUND")
+			row.bg:SetPoint("TOPLEFT", 0, -1) row.bg:SetPoint("BOTTOMRIGHT", 0, 1)
+			W.gradient(row.bg, 0.14, 0.1, 0.055, 0.92, 0.07, 0.055, 0.04, 0.92)
 			row.hl = row:CreateTexture(nil, "HIGHLIGHT")
-			row.hl:SetAllPoints()
+			row.hl:SetAllPoints(row.bg)
 			row.hl:SetColorTexture(1, 0.9, 0.6, 0.08)
-			local function fs(x, w, font)
-				local f = row:CreateFontString(nil, "ARTWORK", font or "GameFontHighlightSmall")
-				f:SetPoint("LEFT", x, 0)
-				if w then f:SetWidth(w) end
-				f:SetJustifyH("LEFT")
-				f:SetWordWrap(false)
-				return f
-			end
-			row.age = fs(6, 32, "GameFontDisableSmall")
-			row.where = fs(40, 62)
-			row.name = fs(104, 110, "GameFontNormalSmall")
-			row.text = fs(218, nil)
-			row.text:SetPoint("RIGHT", -6, 0)
-			-- a group post: a gold bar at the left and a small group icon before the line
+			-- the bar at the left: gold for a group post
 			row.gbar = row:CreateTexture(nil, "ARTWORK")
-			row.gbar:SetPoint("TOPLEFT", 0, -2) row.gbar:SetPoint("BOTTOMLEFT", 0, 2)
+			row.gbar:SetPoint("TOPLEFT", row.bg, "TOPLEFT") row.gbar:SetPoint("BOTTOMLEFT", row.bg, "BOTTOMLEFT")
 			row.gbar:SetWidth(3)
-			row.gbar:SetColorTexture(1, 0.78, 0.2, 0.9)
-			row.gicon = row:CreateTexture(nil, "ARTWORK")
-			row.gicon:SetSize(14, 14)
-			row.gicon:SetPoint("RIGHT", row.text, "LEFT", -2, 0)
-			row.gicon:SetTexture("Interface\\Icons\\INV_Misc_GroupLooking")
+			row.cls = row:CreateTexture(nil, "ARTWORK")
+			row.cls:SetSize(14, 14)
+			row.cls:SetPoint("TOPLEFT", 12, -7)
+			row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+			row.where = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+			row.where:SetPoint("LEFT", row.name, "RIGHT", 10, 0)
+			row.where:SetWordWrap(false)
+			row.age = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+			row.age:SetPoint("TOPRIGHT", -10, -8)
+			row.act = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+			row.act:SetPoint("TOPRIGHT", -10, -8)
+			row.act:Hide()
+			row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+			row.text:SetPoint("TOPLEFT", 12, -24)
+			row.text:SetPoint("RIGHT", -12, 0)
+			row.text:SetJustifyH("LEFT")
+			if row.text.SetMaxLines then row.text:SetMaxLines(3) end
 			row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 			row:SetScript("OnClick", function(self, button)
 				local x = self.e
@@ -3979,37 +4900,49 @@ local chatPage = page("chat")
 			row:SetScript("OnEnter", function(self)
 				local x = self.e
 				if not x then return end
+				self.age:Hide() self.act:Show()
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 				local item = Nb.firstItem(x.text)
 				local link = item and GetItemInfo and select(2, GetItemInfo(item))
 				if link then GameTooltip:SetHyperlink(link) GameTooltip:AddLine(" ") end
 				GameTooltip:AddLine(x.leader, 1, .82, 0)
 				GameTooltip:AddLine(Nb.unpackLinks(x.text), 1, 1, 1, true)
-				GameTooltip:AddLine((x.mine and "Your chat number" or ((x.kind == "t" and "Trade" or "LookingForGroup") .. ", " .. L.CHAN .. " " .. x.chan))
+				GameTooltip:AddLine((x.mine and "Your own chat" or ((x.kind == "t" and "Trade" or "LookingForGroup") .. ", " .. ((tonumber(x.chan) or 0) > 0 and (L.CHAN .. " " .. x.chan) or "another chat")))
 					.. (x.relay and (", relayed by " .. x.relay) or ""), .6, .6, .6, true)
 				GameTooltip:AddLine(x.group and "Click to see this group in Browse. Right-click for more." or "Click to whisper. Right-click for more.", 0, 1, 0)
 				GameTooltip:Show()
 			end)
-			row:SetScript("OnLeave", GameTooltip_Hide)
+			row:SetScript("OnLeave", function(self) self.act:Hide() self.age:Show() GameTooltip_Hide() end)
 			row.built = true
 		end
 		row.e = e
+		row.act:Hide() row.age:Show()
 		local secs = math.max(0, time() - e.got)
-		row.age:SetText(secs < 60 and "now" or secs < 3600 and (math.floor(secs / 60) .. "m") or (math.floor(secs / 3600) .. "h"))
-		row.where:SetText(label(e))
+		row.age:SetText(secs < 60 and "now" or secs < 3600 and (math.floor(secs / 60) .. " min ago") or (math.floor(secs / 3600) .. "h ago"))
+		row.act:SetText(e.group and "Click to see the group" or "Click to whisper")
+		local icon = e.class and W.setClassIcon(row.cls, e.class) and true or false
+		row.cls:SetShown(icon)
+		row.name:ClearAllPoints()
+		row.name:SetPoint("TOPLEFT", icon and 31 or 12, -7)
 		row.name:SetText(W.classColor(e.class) .. e.leader .. "|r")
+		row.where:SetText(where(e))
 		row.text:SetText(Nb.unpackLinks(e.text))
 		row.text:SetTextColor(Nb.channelColour(e.kind))
-		row.gbar:SetShown(e.group == true)
-		row.gicon:SetShown(e.group == true)
+		if e.group then row.gbar:SetColorTexture(1, 0.78, 0.2, 0.9)
+		elseif e.kind == "t" then row.gbar:SetColorTexture(0.7, 0.42, 0.28, 0.8)
+		else row.gbar:SetColorTexture(0.35, 0.5, 0.65, 0.8) end
 	end)
 	ScrollUtil.InitScrollBoxListWithScrollBar(list, bar, view)
+
+	-- (the cards wrap to the window's width: measure again when it changes)
+	list:HookScript("OnSizeChanged", function() if not win.sizing and C.content:IsShown() and textWidth() ~= heightsFor then C.refresh() end end)
 
 	function C.rows()
 		local out = {}
 		local q = C.search or ""
 		for _, e in ipairs(Nb.feed or {}) do
-			local ok = (e.kind == "t" and flag("chatShowTrade", true)) or (e.kind == "l" and flag("chatShowLFG", true))
+			local kind = C.kinds and C.kinds.get() or "all"
+			local ok = kind == "all" or kind == e.kind or (kind == "l" and e.group == true)
 			if ok and e.mine and not flag("chatShowMine", true) then ok = false end
 			if ok and L.ignored(e.leader) then ok = false end
 			if ok and q ~= "" and not Nb.searchText(e):find(q, 1, true) then ok = false end
@@ -4022,16 +4955,18 @@ local chatPage = page("chat")
 		if not C.content:IsShown() then return end
 		local rows = C.rows()
 		list:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants.RetainScrollPosition)
-		local nums = {}
-		for _, e in ipairs(Nb.feed or {}) do if not e.mine then nums[e.chan] = true end end
-		local keys = {}
-		for k in pairs(nums) do keys[#keys + 1] = k end
-		table.sort(keys)
-		C.status:SetText((#keys > 0 and ("From " .. L.CHAN .. " " .. table.concat(keys, ", ") .. " and yours.  ") or "Only your own chat number so far.  ")
-			.. #rows .. " lines, last 3 hours.")
-		C.empty:SetShown(#rows == 0)
-		C.empty:SetText((Nb.feed and #Nb.feed > 0) and "Nothing matches." or
-			"Trade ads, crafters and group posts from every chat number with an OpenGroup user show up here, kept for 3 hours. Lines from other numbers arrive about every 20 seconds.")
+		C.kinds:Paint() C.whose:Paint()
+		local nums, others = {}, 0
+		for _, e in ipairs(Nb.feed or {}) do
+			if not e.mine and not nums[e.chan] then nums[e.chan] = true others = others + 1 end
+		end
+		C.status:SetText(#rows == 0 and "" or ("%d %s from the last 3 hours, %s"):format(#rows, #rows == 1 and "line" or "lines",
+			others == 0 and "only from your own chat so far" or others == 1 and "with 1 other chat" or ("with " .. others .. " other chats")))
+		local any = Nb.feed and #Nb.feed > 0
+		C.none:SetShown(#rows == 0)
+		C.none.all:SetShown(any and true or false)
+		C.empty:SetText(any and (GOLD .. "Nothing matches|r\n\nTry other words, or show everything again.") or
+			(GOLD .. "Nothing here yet|r\n\nGroup posts and trade ads from other layers show up here when an OpenGroup player there passes them on. They stay for 3 hours, so you can search what you missed."))
 	end
 	C.onShow = function()
 		if Nb.bindHistory then Nb.bindHistory() end
@@ -4072,6 +5007,7 @@ end)()
 			("Settings: share LFG chat %s, share Trade chat %s, list in the game's Group Finder %s, tell my party %s, hello to players around me %s, all languages %s"):format(
 				onOff(Nb and Nb.shareChat()), onOff(Nb and Nb.shareTrade()), onOff(db().gameList ~= false), onOff(db().tellParty ~= false),
 				onOff(db().nearHello ~= false), onOff(Nb and Nb.allLanguages())),
+			(L.channel.status():gsub("^h", "H")),
 			("World chat lines %d, in Trade %s"):format(Nb and Nb.feed and #Nb.feed or 0, onOff(Nb and Nb.inTrade and Nb.inTrade())),
 			("Last error: %s"):format(err),
 		}
@@ -4151,7 +5087,7 @@ end)()
 -- Browse as cards: two per line, the same sections, sorting and filters as the rows. A card has the
 -- activity, its levels, where and how long ago on top; the leader; the five slots big, each with
 -- a word under it ("Tank", "need heal", "open"); the note; and Ask to join (Invite for a solo
--- player) and Whisper. The list/cards button next to Filter switches; Settings has it too.
+-- player) and Whisper. The Rows / Cards switch above the list; Settings has it too.
 
 ;(function()
 	local CARD_H, GAP = 150, 8
@@ -4163,50 +5099,36 @@ end)()
 		L.onChange()
 	end
 
-	-- the switch, next to Filter (the search box gives it room)
-	local vb = CreateFrame("Button", nil, browse.header, "UIPanelButtonTemplate")
-	vb:SetSize(60, 22)
-	vb:SetPoint("RIGHT", browse.filterBtn, "LEFT", -8, 0)
-	function vb:Paint() self:SetText(browse.cardsOn() and "Rows" or "Cards") end
-	vb:SetScript("OnShow", vb.Paint)
-	vb:SetScript("OnClick", function() browse.setCards(not browse.cardsOn()) end)
-	vb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-		GameTooltip:SetText(browse.cardsOn() and "Show rows" or "Show cards")
-		GameTooltip:AddLine("Cards: two groups per line, with each slot spelled out and the buttons on the card.", 1, 1, 1, true)
-		GameTooltip:Show()
-	end)
-	vb:SetScript("OnLeave", GameTooltip_Hide)
-	vb:Paint()
-	browse.viewBtn = vb
-	-- Show: all / groups / players looking for a group (also in the Filter menu)
-	local sb = CreateFrame("Button", nil, browse.header, "UIPanelButtonTemplate")
-	sb:SetSize(70, 22)
-	sb:SetPoint("RIGHT", vb, "LEFT", -6, 0)
-	local SHOW_NEXT = { [""] = "groups", groups = "players", players = "" }
-	function sb:Paint()
-		local k = type(db()) == "table" and db().showKind or nil
-		self:SetText(k == "groups" and "Groups" or k == "players" and "Players" or "All")
-	end
-	sb:SetScript("OnShow", sb.Paint)
-	sb:SetScript("OnClick", function()
-		local nxt = SHOW_NEXT[db().showKind or ""]
-		browse.setShow(nxt ~= "" and nxt or nil)
-	end)
-	sb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-		GameTooltip:SetText("Show: all, groups only, or players looking for a group")
-		GameTooltip:AddLine("Click to switch. Also in the Filter menu.", 1, 1, 1, true)
-		GameTooltip:Show()
-	end)
-	sb:SetScript("OnLeave", GameTooltip_Hide)
-	sb:Paint()
-	browse.showBtn = sb
-	if browse.searchBox then
-		browse.searchBox:ClearAllPoints()
-		browse.searchBox:SetPoint("LEFT", browse.header, "TOPLEFT", 8, -19)
-		browse.searchBox:SetPoint("RIGHT", sb, "LEFT", -10, 0)
-	end
+	-- the switches under the search box
+	local kinds = W.segments(browse.header, { { "all", "All", 46 }, { "groups", "Groups", 58 }, { "players", "Players", 58 } },
+		function() return db().showKind or "all" end,
+		function(k) browse.setShow(k ~= "all" and k or nil) end,
+		function(k)
+			if k == "groups" then return "Groups", "Only groups looking for more players." end
+			if k == "players" then return "Players", "Only players looking for a group." end
+			return "All", "Groups, and players looking for one."
+		end)
+	kinds:SetPoint("TOPLEFT", 6, -37)
+	browse.showBtn = kinds
+	local levels = W.segments(browse.header, { { "mine", "My level", 66 }, { "all", "All levels", 70 } },
+		function() return db().allLevels == true and "all" or "mine" end,
+		function(k) db().allLevels = k == "all" L.onChange() end,
+		function(k)
+			if k == "all" then return "All levels", "Everything that's listed, whatever its level." end
+			return "My level", "Only what suits your level."
+		end)
+	levels:SetPoint("LEFT", kinds, "RIGHT", 10, 0)
+	browse.levelBtn = levels
+	local views = W.segments(browse.header, { { "rows", "Rows", 48 }, { "cards", "Cards", 48 } },
+		function() return browse.cardsOn() and "cards" or "rows" end,
+		function(k) browse.setCards(k == "cards") end,
+		function(k)
+			if k == "cards" then return "Cards", "Two groups per line, with each slot spelled out and the buttons on the card." end
+			return "Rows", "One line per group."
+		end)
+	views:SetPoint("LEFT", levels, "RIGHT", 10, 0)
+	browse.viewBtn = views
+	function browse.paintSwitches() kinds:Paint() levels:Paint() views:Paint() end
 
 	local list = CreateFrame("Frame", nil, browse.content, "WowScrollBoxList")
 	list:SetPoint("TOPLEFT", box, "TOPLEFT")
@@ -4315,7 +5237,7 @@ end)()
 		local title = (r.act and (A.name(r.act) or "?")) or listingTitle(l)
 		c.act:SetText(hex .. title .. "|r" .. ((r.min or 0) > 0 and ("  " .. hex .. (r.min == r.max and r.min or (r.min .. "-" .. r.max)) .. "|r") or ""))
 		local where = (r.where == "finder" and "Group Finder") or (r.where == "chat" and (l.chan or "LFG chat"))
-			or (r.chatPost and ("LFG " .. l.shard)) or (L.CHAN .. " " .. (l.shard or "?"))
+			or (r.chatPost and ("LFG" .. ((l.shard or 0) > 0 and (" " .. l.shard) or " chat"))) or L.chanText(l.shard)
 		c.meta:SetText(where .. "  " .. ago(time() - (l.got or time())))
 		if not W.setClassIcon(c.cls, l.class) then c.cls:SetTexture(QUESTION_ICON) end
 		c.who:SetText(W.classColor(l.class) .. L.short(l.leader) .. "|r" .. ((l.level or 0) > 0 and (GREY .. "  " .. l.level .. "|r") or ""))
@@ -4631,11 +5553,288 @@ end)()
 	if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(3, function() pcall(browse.checkMatches) end) end
 end)()
 
+-- --------------------------------------------------------------------------------------------
+-- At a dungeon: near an entrance and in no group, a card says which listed group there wants a role you
+-- can play, with Ask to join and Whisper. While you list a group, a card says when a player who fits is at
+-- that dungeon's entrance or right by you, with Invite and Whisper. The game doesn't say where other
+-- players are: OpenGroup players listed on their own say so themselves (N1, "I'm at this entrance"), and
+-- anyone listed whom this client sees (nameplate, mouseover, target) is right here. Each person once in
+-- half an hour, one card at a time, none in a fight, none for a dungeon whose quests you still have to get.
+
+;(function()
+	local IN, OUT = 300, 400                 -- yards: at the entrance, and away from it again
+	local AGAIN, GAP, STAY, SEEN = 1800, 20, 25, 90
+	local told, here, snoozed, seen = {}, {}, {}, {}
+	local lastAt, shown = -1000, nil
+	local lastSaid, lastSaidAt = 0, -1000
+	L.atDungeon = {}                         -- [name] = { map, got }: said by the player
+	browse.nearTold = told
+	local function on() return db().nearPopups ~= false end
+	local function fighting() return InCombatLockdown and InCombatLockdown() end
+	local function grouped() return GetNumGroupMembers() > 1 end
+
+	-- which entrances we're at: { [instance map] = true }
+	function browse.updateHere()
+		local dist = A.entrancesNear(OUT)
+		for map in pairs(here) do if not dist[map] then here[map], snoozed[map] = nil, nil end end
+		for map, d in pairs(dist) do if d <= IN then here[map] = true end end
+		return here
+	end
+	local function mapsOf(acts)
+		local out = {}
+		for _, id in ipairs(acts or {}) do local m = A.mapOf(id) if m then out[m] = id end end
+		return out
+	end
+
+	-- the card
+	local card
+	local function build()
+		card = CreateFrame("Frame", "OpenGroupNearFrame", UIParent)
+		browse.nearCard = card
+		card:SetSize(390, 92)
+		card:SetPoint("TOP", UIParent, "TOP", 0, -150)
+		card:SetFrameStrata("HIGH")
+		card:EnableMouse(true)
+		card.bg = card:CreateTexture(nil, "BACKGROUND")
+		card.bg:SetAllPoints()
+		W.gradient(card.bg, 0.2, 0.135, 0.055, 0.97, 0.08, 0.06, 0.035, 0.97)
+		W.edge(card, 0.62, 0.48, 0.22, 1)
+		card.icon = card:CreateTexture(nil, "ARTWORK")
+		card.icon:SetSize(40, 40)
+		card.icon:SetPoint("TOPLEFT", 11, -10)
+		card.close = CreateFrame("Button", nil, card, "UIPanelCloseButton")
+		card.close:SetSize(22, 22)
+		card.close:SetPoint("TOPRIGHT", -2, -2)
+		card.title = card:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+		card.title:SetPoint("TOPLEFT", 62, -11)
+		card.title:SetPoint("RIGHT", card.close, "LEFT", -4, 0)
+		card.text = card:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		card.text:SetPoint("TOPLEFT", 62, -33)
+		card.text:SetPoint("RIGHT", -12, 0)
+		for _, t in ipairs({ card.title, card.text }) do t:SetJustifyH("LEFT") t:SetWordWrap(false) end
+		local function button(text, w)
+			local b = CreateFrame("Button", nil, card, "UIPanelButtonTemplate")
+			b:SetSize(w, 22)
+			b:SetText(text)
+			return b
+		end
+		card.whisper = button("Whisper", 90)
+		card.whisper:SetPoint("BOTTOMRIGHT", -9, 8)
+		card.main = button("Invite", 110)
+		card.main:SetPoint("RIGHT", card.whisper, "LEFT", -4, 0)
+		card.more = button("See all", 80)
+		card.more:SetPoint("RIGHT", card.main, "LEFT", -4, 0)
+		local function hide() shown = nil card:Hide() end
+		browse.nearHide = hide
+		-- the x: nothing more about this dungeon until you've left and come back
+		card.close:SetScript("OnClick", function() if shown then for map in pairs(shown.maps) do snoozed[map] = true end end hide() end)
+		card.main:SetScript("OnClick", function()
+			local s = shown
+			hide()
+			if not s then return end
+			if s.kind == "player" then
+				local inv = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+				if inv then inv(s.l.leader) end
+			else
+				for _, it in ipairs(browse.personItems(s.l.leader, s.l)) do if it.key == "ask" then it.fn() return end end
+				browse.openTell(s.l.leader, s.say)
+			end
+		end)
+		card.whisper:SetScript("OnClick", function() local s = shown hide() if s then browse.openTell(s.l.leader, s.say) end end)
+		card.more:SetScript("OnClick", function()
+			local s = shown
+			hide()
+			if not s then return end
+			if not win:IsShown() then win:Show() end
+			browse.clearActivities()
+			db().showKind = s.kind == "player" and "players" or "groups"
+			for _, id in pairs(s.maps) do browse.pickActivity(id, true) end
+			showPage("browse")
+		end)
+		card:SetScript("OnUpdate", function(self, el)
+			if self:IsMouseOver() then return end
+			self.left = (tonumber(self.left) or STAY) - el
+			if self.left <= 0 then hide() end
+		end)
+		card:Hide()
+	end
+	local function show(s)
+		if not card then build() end
+		shown = s
+		card.left = STAY
+		if not (s.kind == "player" and W.setClassIcon(card.icon, s.l.class)) then
+			card.icon:SetTexture(L.ICON)
+			card.icon:SetTexCoord(0, 1, 0, 1)
+		end
+		card.title:SetText(s.title)
+		card.text:SetText(s.text)
+		card.main:SetText(s.kind == "player" and "Invite" or "Ask to join")
+		card.more:SetShown(s.count > 1)
+		card.more:SetText("See all " .. s.count)
+		card:Show()
+		W.fadeIn(card, 0.25)
+		lastAt = GetTime()
+	end
+
+	local ROLE = { [1] = "a tank", [2] = "a healer", [4] = "damage" }
+	local function has(bits, r) return bits % (r * 2) >= r end
+	-- the role of ours this group is missing: its text, or nil when it has no place for us
+	function browse.nearRole(l)
+		local cls, lvl = select(2, UnitClass("player")), UnitLevel("player") or 0
+		local mine = P.CLASS_ROLES[cls] or 7
+		if type(l.spots) == "table" and #l.spots > 0 then
+			local _, r = P.bestSpot(l.spots, cls, lvl, mine)
+			if not r then return nil end
+			return ROLE[r] or "one more"
+		end
+		local need = l.need or 0
+		if need == 0 then return "more players" end
+		for _, r in ipairs({ 2, 1, 4 }) do if has(need, r) and has(mine, r) then return ROLE[r] end end
+	end
+	local RANGED = { HUNTER = "ranged", MAGE = "ranged", WARLOCK = "ranged", ROGUE = "melee", WARRIOR = "melee" }
+	-- what a listed player brings that our group needs: "a healer", "a ranged damage dealer"
+	function browse.nearBrings(l)
+		local want, can = L.mine and L.mine.need or 0, l.need or 0
+		for _, r in ipairs({ 2, 1, 4 }) do
+			if has(can, r) and (want == 0 or has(want, r)) then
+				if r ~= 4 then return ROLE[r] end
+				return RANGED[l.class or ""] and ("a " .. RANGED[l.class] .. " damage dealer") or "a damage dealer"
+			end
+		end
+		return "a player"
+	end
+	local function each(fn)
+		local done = {}
+		for _, src in ipairs({ L.listings, L.nearby, L.remote or {} }) do
+			for name, l in pairs(src) do
+				local n = L.short(name)
+				if not done[n] and not L.isMe(name) and not L.ignored(name) then done[n] = true fn(n, l) end
+			end
+		end
+	end
+	local function fresh(n, map) return not told[n .. map] or GetTime() - told[n .. map] > AGAIN end
+	local function who(l) return W.classColor(l.class) .. L.short(l.leader) .. "|r" .. ((l.level or 0) > 0 and (" (" .. l.level .. ")") or "") end
+
+	-- we're at a dungeon, on our own: the groups there that want us
+	local function groups()
+		local found, lvl = {}, UnitLevel("player") or 0
+		each(function(n, l)
+			if (l.size or 1) <= 1 or l.size >= 5 or l.cat == P.SUMMON_CAT or isBGQ(l.cat) then return end
+			for map, id in pairs(mapsOf(l.acts)) do
+				if here[map] and not snoozed[map] and A.fits(id, lvl) and fresh(n, map) then
+					local role = browse.nearRole(l)
+					local r = role and Q.pickedUp(id)
+					if role and r ~= "checking" and not (type(r) == "table" and #r.missing > 0) then
+						found[#found + 1] = { n = n, l = l, map = map, id = id, role = role }
+					end
+					return
+				end
+			end
+		end)
+		if #found == 0 then return end
+		-- a group that says what it's missing first, then the fullest
+		table.sort(found, function(a, b)
+			local x, y = a.role ~= "more players", b.role ~= "more players"
+			if x ~= y then return x end
+			if a.l.size ~= b.l.size then return a.l.size > b.l.size end
+			return a.n < b.n
+		end)
+		local f, maps, count = found[1], nil, 0
+		maps = { [f.map] = f.id }
+		for _, x in ipairs(found) do if x.map == f.map then told[x.n .. x.map] = GetTime() count = count + 1 end end
+		show({ kind = "group", l = f.l, maps = maps, count = count, title = GOLD .. (A.name(f.id) or "?") .. "|r" .. GREY .. "  you're right by it|r",
+			text = who(f.l) .. "'s group needs " .. f.role .. GREY .. "  " .. f.l.size .. "/5|r",
+			say = ("Hi! I'm at %s, room for a level %d %s?"):format(A.name(f.id) or "the dungeon", lvl, UnitClass("player") or "player") })
+	end
+	-- we list a group: players who fit, at its dungeon or by us
+	local function players()
+		local maps, found = mapsOf(L.mine.acts), {}
+		each(function(n, l)
+			if (l.size or 1) > 1 or not browse.wantsUs(l) then return end
+			local at = L.atDungeon[n]
+			local map = at and time() - at.got < 300 and maps[at.map] and at.map or nil
+			local close = seen[n] and GetTime() - seen[n] < SEEN
+			if not (map or close) then return end
+			map = map or next(maps) or 0
+			if not snoozed[map] and fresh(n, map) then found[#found + 1] = { n = n, l = l, map = map, close = close } end
+		end)
+		if #found == 0 then return end
+		table.sort(found, function(a, b) if a.close ~= b.close then return a.close and true or false end return a.n < b.n end)
+		local f = found[1]
+		for _, x in ipairs(found) do told[x.n .. x.map] = GetTime() end
+		local brings = browse.nearBrings(f.l)
+		local title = L.titleOf(L.mine)
+		show({ kind = "player", l = f.l, maps = maps, count = #found, title = who(f.l),
+			text = brings:gsub("^%l", string.upper) .. " for " .. title .. (f.close and ", right by you" or ", already at the entrance"),
+			say = ("Hi! We need %s for %s and you're right there. Want to join?"):format((brings:gsub("^a player$", "one more")), title) })
+	end
+
+	-- listed on our own, at that dungeon's entrance: say so (and that we've left)
+	local function tellOthers()
+		local map = 0
+		if L.mine and not grouped() then for m in pairs(mapsOf(L.mine.acts)) do if here[m] then map = m end end end
+		local t = GetTime()
+		if map == lastSaid and (map == 0 or t - lastSaidAt < 120) then return end
+		lastSaid, lastSaidAt = map, t
+		local msg = P.atDungeon(map)
+		L.channel.tell(msg)
+		-- leaders of groups for it whom the channel doesn't reach
+		local n = 0
+		for name, l in pairs(L.listings) do
+			if n < 10 and L.mine and (l.size or 1) > 1 and matchesMine(l) and not L.channel.hears(name) then n = n + 1 L.send(name, msg, true) end
+		end
+	end
+	L.onAtDungeon = function(sender, d)
+		L.atDungeon[L.short(sender)] = d.map > 0 and { map = d.map, got = time() } or nil
+	end
+
+	function browse.nearTick()
+		if IsInInstance and IsInInstance() then
+			if shown then browse.nearHide() end
+			return
+		end
+		browse.updateHere()
+		if not on() then
+			if shown then browse.nearHide() end
+			-- (switched off while others think we're there: say we've left)
+			if lastSaid ~= 0 then lastSaid = 0 L.channel.tell(P.atDungeon(0)) end
+			return
+		end
+		tellOthers()
+		if shown then
+			-- they delisted, or we joined or listed something meanwhile
+			local n, still = L.short(shown.l.leader), false
+			each(function(x) if x == n then still = true end end)
+			if not still or (shown.kind == "group" and (grouped() or L.mine)) or (shown.kind == "player" and not L.mine) then browse.nearHide() end
+			return
+		end
+		if fighting() or GetTime() - lastAt < GAP then return end
+		if L.mine then
+			if iAmLeader() and not (OpenGroup_AutoInvite and OpenGroup_AutoInvite.on) then players() end
+		elseif not grouped() and next(here) then groups() end
+	end
+	function browse.nearSeen(unit)
+		if not (L.mine and UnitIsPlayer and UnitIsPlayer(unit)) then return end
+		local name = L.unitName(unit)
+		if name and not (canaccessvalue and not canaccessvalue(name)) then seen[L.short(name)] = GetTime() end
+	end
+	function browse.nearReset() for _, t in ipairs({ told, here, snoozed, seen, L.atDungeon }) do for k in pairs(t) do t[k] = nil end end lastAt, lastSaid, lastSaidAt = -1000, 0, -1000 if shown then browse.nearHide() end end
+	local ev = CreateFrame("Frame")
+	for _, e in ipairs({ "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "PLAYER_TARGET_CHANGED" }) do pcall(ev.RegisterEvent, ev, e) end
+	ev:SetScript("OnEvent", function(_, e, unit) pcall(browse.nearSeen, e == "UPDATE_MOUSEOVER_UNIT" and "mouseover" or e == "PLAYER_TARGET_CHANGED" and "target" or unit) end)
+	if C_Timer and C_Timer.NewTicker then
+		C_Timer.NewTicker(3, function()
+			local ok, err = pcall(browse.nearTick)
+			if not ok then browse.nearError = err end
+		end)
+	end
+end)()
+
 local sideTabs = {}
 sideTabs[1] = sideTab("browse", "Interface\\Icons\\INV_Misc_GroupLooking", "Browse groups")
 sideTabs[2] = sideTab("list", "Interface\\Icons\\INV_Misc_GroupNeedMore", "List a group", sideTabs[1])
-sideTabs[3] = sideTab("chat", "Interface\\Icons\\INV_Misc_Coin_02", "World chat (LFG and Trade from every chat number)", sideTabs[2])
-sideTabs[4] = sideTab("find", "Interface\\Icons\\INV_Misc_Spyglass_03", "Find players (/who)", sideTabs[3])
+sideTabs[3] = sideTab("chat", "Interface\\Icons\\INV_Misc_Coin_02", "World chat", sideTabs[2])
+sideTabs[4] = sideTab("find", "Interface\\Icons\\INV_Misc_Spyglass_03", "Find players", sideTabs[3])
 sideTabs[5] = sideTab("whispers", "Interface\\Icons\\INV_Letter_15", "Whispers", sideTabs[4])
 sideTabs[6] = sideTab("network", "Interface\\Icons\\INV_Misc_Gear_01", "Settings and network", sideTabs[5])
 do
@@ -4676,7 +5875,7 @@ win:SetScript("OnShow", function()
 end)
 C_Timer.NewTicker(2, refresh)
 
-OpenGroup_UI = { list = list, browse = browse, personItems = function(n, l) return browse.personItems(n, l) end, win = win, lastTab = sideTabs[6], find = finder, chat = chatPage, whisper = function(name) browse.openWhisper(name) end, showPage = showPage, qbar = qbar, toggle = function(tab)
+OpenGroup_UI = { list = list, net = net, browse = browse, personItems = function(n, l) return browse.personItems(n, l) end, win = win, lastTab = sideTabs[6], find = finder, chat = chatPage, whisper = function(name) browse.openWhisper(name) end, showPage = showPage, qbar = qbar, toggle = function(tab)
 	if win:IsShown() and (not tab or db().tab == tab) then win:Hide() return end
 	if tab then db().tab = tab end
 	win:Show()
@@ -4755,11 +5954,21 @@ SlashCmdList.OPENGROUP = function(msg)
 		L.print(("saved %d textures from %s. Type /reload to write them to disk."):format(n, rname))
 	elseif cmd == "shard" then
 		for _, line in ipairs(L.shardReport()) do L.print(line) end
+	elseif cmd == "channel" then
+		if rest == "on" or rest == "off" then
+			db().channel = rest == "on"
+			L.print("hidden channel " .. rest .. ".")
+			return
+		end
+		L.print(L.channel.status())
+		local lines = type(db().channelLog) == "table" and db().channelLog or {}
+		for i = math.max(1, #lines - 11), #lines do L.print("  " .. lines[i]) end
 	elseif cmd == "status" then
 		local s = L.stats
 		L.print(("%s, %d players known, %d groups, sent %d, refused %d (%s), received %d, bad %d%s"):format(
 			OpenGroup_Nearby and OpenGroup_Nearby.serverName() or (L.CHAN .. " " .. L.shard()), L.count(L.peers), L.count(L.listings), s.sent, s.refused, tostring(L.lastRefusal or "-"),
 			s.got, s.bad, L.lastError and (", last error: " .. tostring(L.lastError)) or ""))
+		L.print(L.channel.status())
 		local why = {}
 		for k, v in pairs(L.probeWhy or {}) do why[#why + 1] = k .. " " .. v end
 		table.sort(why)

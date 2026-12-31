@@ -101,6 +101,13 @@ local SELL = { "wts", "wtb", "wtt", "lfw", "selling", "buying", "boost", "boosts
 -- these alone make a line a service ad, unless it's plainly a group post ("LFM BRD, can summon")
 local SERVICE = { "summons?", "portals?", "port", "enchanter", "enchanting", "enchants", "crafter", "crafting", "guild" }
 
+-- asking for a favour, not a group: a mage's water, a lock opened, healing power on a weapon
+local FAVOUR = { "water", "food", "lockbox", "lockboxes", "unlock", "lockpick", "lockpicking", "healing power", "spell power" }
+-- guild recruiting
+local RECRUIT = { "guilds?", "raiders", "raiding", "raid team", "raid times?" }
+-- what can follow "need 2"
+local AFTER_N = { [""] = true, more = true, ["for"] = true, people = true, players = true, ppl = true, peeps = true }
+
 -- role words: English shorthands, and the obvious words in other languages
 local TANK_W = { "tanks?", "tnk", "mt", "prot", "tanque" }
 local HEAL_W = { "heals?", "healers?", "healz", "heala", "hps", "resto", "heiler", "soigneur", "sanador", "curandero" }
@@ -179,14 +186,20 @@ end
 -- "need 2 more" / "LF1M" / "LF2" / "LFM1" -> how many they still want (1-4), or nil
 local function stillWanted(t)
 	local n = t:match("lf%s?(%d)%s?m%f[^%w]") or t:match("lfm%s?(%d)%f[^%d]") or t:match("lf(%d)%f[^%d]")
-		or t:match("need (%d) more") or t:match("%f[%w](%d) more%f[^%w]") or t:match("need (%d)%f[^%w]")
+		or t:match("need (%d) more") or t:match("%f[%w](%d) more%f[^%w]") 
+	if not n then
+		-- "need 2 dps", "need 2 for strat"; not "need 2 monitors"
+		local d, w = t:match("need (%d)%f[^%w]%s*(%a*)")
+		if d and (AFTER_N[w] or CLASS_ROLE[w] or CLASS_ROLE[(w:gsub("s$", ""))] or any(" " .. w .. " ", TANK_W) or any(" " .. w .. " ", HEAL_W) or any(" " .. w .. " ", DPS_W)) then n = d end
+	end
 	n = tonumber(n)
 	return n and n >= 1 and n <= 4 and n or nil
 end
 
 -- seeking players for a group / a group for oneself, in other languages (plain text)
 local SEEK_U = { "\208\184\209\137\209\131", "\208\184\209\137\208\181\208\188", "\208\189\209\131\208\182\208\181\208\189", "\208\189\209\131\208\182\208\189\208\176", "\208\189\209\131\208\182\208\189\209\139", "\208\187\209\132\208\188", "\208\152\209\137\209\131", "\208\152\209\137\208\181\208\188", "\208\157\209\131\208\182\208\181\208\189", "\208\157\209\131\208\182\208\189\208\176", "\208\157\209\131\208\182\208\189\209\139", "\208\155\208\164\208\156" }
-local SEEK = { "suche", "suchen", "such", "cherche", "recherche", "cherchons", "busco", "buscamos", "procuro", "procuramos" }
+-- (German "such" on its own is an English word too: only with what it looks for right after it)
+local SEEK = { "suche", "suchen", "such noch", "such nen", "such eine?n?", "such tanks?", "such heiler", "such dds?", "such leute", "such gruppe", "such grp", "cherche", "recherche", "cherchons", "busco", "buscamos", "procuro", "procuramos" }
 local GROUP_WORD = { "gruppe", "grp", "groupe", "grupo", "group", "gruppo" }
 
 -- One chat line -> { kind = "group" | "player", acts, need, size, min, max, text } or nil. Pure, for tests.
@@ -195,6 +208,8 @@ function N.parse(text)
 	local shown = clean(text)
 	local t = " " .. shown:lower() .. " "
 	if any(t, SELL) then return nil end
+	-- talking about the chat ("why are they in lfg") isn't looking for a group
+	t = t:gsub("%f[%w]in lfg%f[^%w]", " "):gsub("%f[%w]the lfg%f[^%w]", " "):gsub("%f[%w]lfg cha[tn]%w*", " ")
 	local lfRole = has(t, "lf") and (any(t, TANK_W) or any(t, HEAL_W) or any(t, DPS_W)) and t:find("lf%s+%a") ~= nil
 	local lfClass = false
 	for cls in pairs(CLASS_ROLE) do if has(t, "lf " .. cls) or has(t, "need " .. cls) then lfClass = true end end
@@ -213,6 +228,17 @@ function N.parse(text)
 	local p = { kind = group and "group" or "player", acts = findActs(t, shown), need = roles(t, shown), text = shown }
 	-- "need help" is noise; "need a tank for BRD" or "LF2M Hogger" is a group
 	if #p.acts == 0 and p.need == 0 and not strong then return nil end
+	if #p.acts == 0 and any(t, FAVOUR) then return nil end
+	-- only "need" and a class or role somewhere: it has to be what's needed (within a few words)
+	if #p.acts == 0 and not strong then
+		local what, words = t:match("%f[%w]needs?%s+(.*)") or "", {}
+		for w in what:gmatch("%S+") do if #words < 5 then words[#words + 1] = w end end
+		what = " " .. table.concat(words, " ") .. " "
+		if roles(what, what) == 0 then return nil end
+	end
+	if any(t, RECRUIT) and not (#p.acts > 0 and (has(t, "lfm") or n)) then return nil end
+	-- "we need ony to drop": a place, but nobody wanted for it
+	if not strong and p.need == 0 and not t:find("%d%s*/%s*%d") and not any(t, { "people", "players", "ppl", "peeps", "members", "all" }) then return nil end
 	if group then
 		local have, of = t:match("(%d+)%s*/%s*(%d+)")
 		have, of = tonumber(have), tonumber(of)
@@ -353,15 +379,28 @@ local function finderListing(id, now)
 end
 
 local waitingCat   -- the category of the search we sent, until its results arrive
+local waitingActs  -- and the activities it was narrowed to ({ [id] = true }), nil for the whole category
+local function actKey(acts)
+	if type(acts) ~= "table" or #acts == 0 then return nil end
+	local t = { unpack(acts) }
+	table.sort(t)
+	return table.concat(t, ",")
+end
 
 -- when the last Group Finder results came in (from our search or anyone else's, the game's own
 -- window or another addon): older than 2 minutes counts as stale
+-- N.narrow: they came from a search for these activities only, so they say nothing about others.
 N.resultsAt = nil
-function N.stale() return not N.resultsAt or GetTime() - N.resultsAt > 120 end
+function N.stale(acts)
+	return not N.resultsAt or GetTime() - N.resultsAt > 120 or (N.narrow ~= nil and N.narrow ~= actKey(acts))
+end
+-- our search is out and its answer isn't in yet
+function N.searching() return waitingCat ~= nil and N.searchAt ~= nil and GetTime() - N.searchAt < 8 end
 
 function N.readFinder()
 	if not enabled() or not C_LFGList then return end
 	N.resultsAt = GetTime()
+	N.narrow = waitingCat and waitingActs and waitingActs.key or nil
 	local get = C_LFGList.GetFilteredSearchResults or C_LFGList.GetSearchResults
 	if not get then return end
 	local ok, total, ids = pcall(get)
@@ -378,7 +417,12 @@ function N.readFinder()
 	-- after our own search, anyone in that category the game no longer lists has delisted
 	if waitingCat then
 		for name, l in pairs(L.nearby) do
-			if l.src == "finder" and l.cat == waitingCat and not seen[name] then L.nearby[name] = nil end
+			if l.src == "finder" and l.cat == waitingCat and not seen[name] then
+				-- (a search for some dungeons says nothing about a group for others)
+				local asked = not waitingActs
+				for _, id in ipairs(l.acts or {}) do if waitingActs and waitingActs[id] then asked = true end end
+				if asked then L.nearby[name] = nil end
+			end
 		end
 	end
 	waitingCat = nil
@@ -461,8 +505,8 @@ N.searchAt = nil   -- GetTime() of our last search call, to tell a blocked searc
 -- with no second try, since a second call in the same click is refused.
 -- explicit: the player clicked Search themselves; that may try again even after the game refused
 -- a search earlier this session, and even with the game's own window open. catID: search this
--- category (the one Browse is filtered to) instead of taking turns.
-function N.search(force, explicit, catID)
+-- category (the one Browse is filtered to) instead of taking turns. acts: only these activities.
+function N.search(force, explicit, catID, acts)
 	if InCombatLockdown and InCombatLockdown() then return false end
 	if not enabled() or (N.noSearch and not explicit) or not (C_LFGList and C_LFGList.Search) then return false end
 	local t = GetTime()
@@ -474,11 +518,19 @@ function N.search(force, explicit, catID)
 	if not c then return false end
 	lastSearch = t
 	waitingCat = c.id
+	local ids = c.acts
+	waitingActs = nil
+	if acts and #acts > 0 and c.id == catID then
+		ids, waitingActs = acts, { key = actKey(acts) }
+		for _, id in ipairs(acts) do waitingActs[id] = true end
+	end
+	-- no answer at all: stop saying "searching"
+	if C_Timer and C_Timer.After then C_Timer.After(8.1, function() if N.searchAt == t and waitingCat then changed() end end) end
 	N.stats.searches = N.stats.searches + 1
 	N.searchAt = t
 	-- which click it came from, for /og status if the game blocks it
 	N.searchFrom = debugstack and debugstack(2, 4, 0) or nil
-	C_LFGList.Search(c.id, 0, 0, N.languageFilter(), false, nil, c.acts)
+	C_LFGList.Search(c.id, 0, 0, N.languageFilter(), false, nil, ids)
 	return true
 end
 
@@ -534,6 +586,7 @@ N.onEvent = function(_, ev, ...)
 		pcall(N.readOne, (...))
 	elseif ev == "LFG_LIST_SEARCH_FAILED" then
 		waitingCat = nil
+		changed()
 	elseif ev == "ADDON_ACTION_BLOCKED" or ev == "ADDON_ACTION_FORBIDDEN" then
 		-- "Interface action failed because of an AddOn": say what the game refused, and if it was
 		-- our Group Finder search, stop searching for this session (chat rows keep coming)
@@ -557,8 +610,14 @@ N.onEvent = function(_, ev, ...)
 				N.blocked = "C_LFGList.Search"
 				N.blockedAfter = N.searchAt and (GetTime() - N.searchAt) or nil
 				N.blockedFrom = N.searchFrom
-				if not N.noSearch then L.print("the game didn't allow OpenGroup's Group Finder search, so it won't search again this session. Groups from chat and other OpenGroup players still show.") end
+				if not N.noSearch then L.print("the game blocked that Group Finder search. Search Group Finder tries again.") end
+				-- kept in the saved settings, so a report can say what happened
+				if type(OpenGroupDB) == "table" then
+					OpenGroupDB.searchRefused = { ver = P.VERSION, event = ev, what = tostring(what), after = N.blockedAfter, from = N.blockedFrom, when = date and date("%Y-%m-%d %H:%M:%S") or nil }
+				end
 				N.noSearch = true
+				waitingCat = nil
+				changed()
 			elseif N.blockedCount == 1 then
 				L.print(("the game blocked an action (%s) and named OpenGroup. /og status shows it again."):format(N.blocked))
 			end
@@ -650,18 +709,18 @@ end
 function N.serverHeadline()
 	local t = N.myTrades()
 	if #t > 1 then return "Your server: " .. L.CHAN .. " " .. table.concat(t, " + "), nil end
-	if #t == 0 then return "You're on " .. L.CHAN .. " ?", "The channel number shows once you're in Trade or LookingForGroup." end
+	if #t == 0 then return "Your chat number isn't showing", "The game puts it after Trade in a city, or after LookingForGroup once you've joined that. OpenGroup works without it." end
 	return ("You're on %s %d"):format(L.CHAN, t[1]), next(N.stats.overlapBy) and "No other number matched yet." or "No other numbers compared yet."
 end
 -- for a row: "Your server", "Other server" or "Trade 61"
 function N.whereText(trade)
 	local same = N.sameServer(trade)
 	if same == true then return "Your server" elseif same == false then return "Other server" end
-	return (trade or 0) > 0 and (L.CHAN .. " " .. trade) or (L.CHAN .. " ?")
+	return L.chanText(trade)
 end
 -- for a tooltip: the Trade number and how we know
 function N.whereTip(trade)
-	if not trade or trade <= 0 then return (L.CHAN .. " unknown") end
+	if not trade or trade <= 0 then return "Found through OpenGroup" end
 	local mine = (L.shard and L.shard()) or 0
 	if trade == mine then return ("" .. L.CHAN .. " %d, your server"):format(trade) end
 	local m, n = N.matchOf(trade)
@@ -723,9 +782,12 @@ function N.shouldReport(me, claims, now, haveFresh)
 end
 
 local turn, chatTurn = 0, 0
+local lastChannelReport = -1000
+-- someone new on the hidden channel: the groups again, if the last round is a while ago
+L.onChannelNew = function() if GetTime() - lastChannelReport >= 45 then N.report() end end
 N.chatClaims = {}         -- [name] = time: an OpenGroup player on our chat number said they pass on its LFG chat
 function N.report()
-	if not enabled() or not L.shard or L.shard() <= 0 then return false end
+	if not enabled() or not L.shard then return false end
 	local fresh = N.resultsAt and GetTime() - N.resultsAt < FINDER_KEEP
 	local items = fresh and N.digestItems() or {}
 	local posts = N.shareChat() and N.chatItems() or {}
@@ -734,32 +796,45 @@ function N.report()
 	-- reporter per server; LookingForGroup chat is per chat number, so one reporter per number,
 	-- whatever server the numbers turn out to share
 	local gf = #items > 0 and N.shouldReport(me, N.claims, now, true)
-	local chat = #posts > 0 and N.shouldReport(me, N.chatClaims, now, true)
+	-- (chat lines are filed under their number, so without ours they stay here)
+	local chat = #posts > 0 and L.shard() > 0 and N.shouldReport(me, N.chatClaims, now, true)
 	if not gf and not chat then return false end
 	local mine = L.shard()
 	local gfTo, chatTo, near = {}, {}, {}
+	-- on the hidden channel everyone gets the Group Finder groups at once; whispers are for the rest
+	local ch = gf and L.channel and L.channel.live ~= nil
+	local msgs = gf and P.finderDigest(mine, digestSeq + 1, items) or {}
+	if ch then
+		-- (the claim first: others on our server stand by)
+		ch = L.channel.tell(P.reporting(#items, "f"))
+		for _, m in ipairs(msgs) do ch = ch and L.channel.tell(m) end
+		if ch then lastChannelReport = GetTime() end
+	end
 	for name, p in pairs(L.live()) do
+		local heard = ch and L.channel.hears(name)
 		local n = p.shard or 0
 		local same = N.sameServer(n, mine)
-		if n > 0 and same ~= true then gfTo[#gfTo + 1] = name end
+		-- (a player whose chat number isn't known yet gets them too: they drop what they already have)
+		-- without a number of our own (the game doesn't show it everywhere) only 0.6.4 and later read them
+		if same ~= true and not heard and (mine > 0 or (P.versionNumber(p.v) or 0) >= 604) then gfTo[#gfTo + 1] = name end
 		-- 0.6.3 and later get LFG chat in World chat (T1); older versions the old way
 		if n > 0 and n ~= mine and (P.versionNumber(p.v) or 0) < 603 then chatTo[#chatTo + 1] = name end
-		local what = ((gf and same == true) and "f" or "") .. ((chat and n == mine) and "c" or "")
+		local what = ((gf and same == true and not heard) and "f" or "") .. ((chat and n == mine) and "c" or "")
 		if what ~= "" then near[#near + 1] = { name = name, what = what } end
 	end
 	if not gf then gfTo = {} end
 	if not chat then chatTo = {} end
-	if #gfTo == 0 and #chatTo == 0 then return false end
+	if not ch and #gfTo == 0 and #chatTo == 0 then return false end
 	digestSeq = digestSeq + 1
-	local sent = false
+	local sent = ch == true
+	if ch then N.stats.reported = N.stats.reported + #items end
 	if #gfTo > 0 then
 		table.sort(gfTo)
-		local msgs = P.finderDigest(mine, digestSeq, items)
 		for i = 1, math.min(MAX_TARGETS, #gfTo) do
 			turn = turn % #gfTo + 1
 			for _, m in ipairs(msgs) do L.send(gfTo[turn], m, true) end
 		end
-		N.stats.reported = N.stats.reported + #items
+		if not ch then N.stats.reported = N.stats.reported + #items end
 		sent = true
 	end
 	if #chatTo > 0 then
@@ -778,11 +853,37 @@ function N.report()
 	return sent
 end
 
+-- Someone on another server said hello: if we're the one reporting ours, they get its groups now
+-- instead of when a later round reaches them. At most once per 4 minutes each, and to no more
+-- players per round's time than a round itself goes to.
+local HELLO_AGAIN = 240
+local helloSent, helloRound, helloCount = {}, -REPORT_EVERY, 0
+L.onHello = function(sender, shard)
+	if not enabled() or not L.shard or N.sameServer(shard) == true then return false end
+	if not N.resultsAt or GetTime() - N.resultsAt >= FINDER_KEEP then return false end
+	local t, name = clock(), L.short(sender)
+	if helloSent[name] and t - helloSent[name] < HELLO_AGAIN then return false end
+	if t - helloRound >= REPORT_EVERY then
+		helloRound, helloCount = t, 0
+		for who, at in pairs(helloSent) do if t - at >= HELLO_AGAIN then helloSent[who] = nil end end
+	end
+	if helloCount >= MAX_TARGETS then return false end
+	local items = N.digestItems()
+	if #items == 0 or not N.shouldReport(L.me() or "", N.claims, t, true) then return false end
+	if L.shard() <= 0 and (P.versionNumber((L.peers[sender] or {}).v) or 0) < 604 then return false end
+	helloSent[name], helloCount = t, helloCount + 1
+	digestSeq = digestSeq + 1
+	for _, m in ipairs(P.finderDigest(L.shard(), digestSeq, items)) do L.send(sender, m, true) end
+	N.stats.reported = N.stats.reported + #items
+	return true
+end
+
 L.onReporter = function(sender, d)
 	local p = L.peers[sender]
 	if not p then return end
 	local what = d.what or "fc"
 	if what:find("f", 1, true) and N.sameServer(p.shard) == true then N.claims[L.short(sender)] = clock() end
+	if L.shard() <= 0 then return end
 	if what:find("c", 1, true) and p.shard == L.shard() then N.chatClaims[L.short(sender)] = clock() end
 	if what:find("t", 1, true) and p.shard == L.shard() and N.tradeClaims then N.tradeClaims[L.short(sender)] = clock() end
 end
@@ -796,7 +897,7 @@ local function remoteActs(it)
 end
 
 L.onFinderDigest = function(sender, d)
-	if d.shard <= 0 or d.shard == L.shard() then return end   -- our own shard we see ourselves
+	if d.shard > 0 and d.shard == L.shard() then return end   -- our own shard we see ourselves
 	local t = clock()
 	local reporter = L.short(sender)
 	local pend = partial[reporter]
@@ -1019,6 +1120,7 @@ local FEED_RATE, FEED_BURST = 0.4, 12
 local BACKLOG_SPAN, BACKLOG_LINES, BACKLOG_PARTS = 3600, 150, 8
 local feedTokens, feedTokensAt = FEED_BURST, nil
 local feedPending = {}             -- lines on our number not sent yet
+local feedDue = {}                 -- [key] = time: without a chat number, not before this
 local feedSentKeys = {}            -- [key] = time sent (repeats within 10 minutes aren't)
 local feedSeen = {}                -- [origin:digest:part] = time (a message reaches us once)
 local feedParts = {}               -- [origin:digest] = { parts, got = n, pieces = {}, at }
@@ -1041,7 +1143,19 @@ local function bindHistory()
 	if N.feedBound or type(OpenGroupDB) ~= "table" then return end
 	N.feedBound = true
 	-- (history saved by an earlier test build, with links it garbled or kept without names, is dropped once)
-	if OpenGroupDB.feedHistV ~= 2 then OpenGroupDB.feedHist = nil OpenGroupDB.feedHistV = 2 end
+	if OpenGroupDB.feedHistV ~= 2 and OpenGroupDB.feedHistV ~= 3 then OpenGroupDB.feedHist = nil end
+	-- (chatter an earlier test build took for groups is looked at again, once)
+	if OpenGroupDB.feedHistV == 2 and type(OpenGroupDB.feedHist) == "table" then
+		local good = {}
+		for _, e in ipairs(OpenGroupDB.feedHist) do
+			if type(e) == "table" and type(e.text) == "string" then
+				local plain = N.unpackLinks(e.text)
+				if N.feedKeep(plain) then e.group = N.parse(plain) ~= nil good[#good + 1] = e end
+			end
+		end
+		OpenGroupDB.feedHist = good
+	end
+	OpenGroupDB.feedHistV = 3
 	local saved = type(OpenGroupDB.feedHist) == "table" and OpenGroupDB.feedHist or {}
 	local t, keep = clock(), {}
 	for _, e in ipairs(saved) do
@@ -1190,12 +1304,21 @@ end
 local FEED_SPAM = { "www", "http", "%.com", "%.net", "%.org", "discord", "cheap gold", "gold for", "%d+k gold",
 	"boost", "boosts", "boosting", "carry", "carries", "%$" }
 local FEED_SELL = { "wts", "wtb", "wtt", "lfw", "selling", "buying", "crafting", "crafter", "enchanter", "enchanting",
-	"enchants", "your mats", "tips", "alchemist", "blacksmith", "leatherworker", "tailor", "engineer", "transmute" }
+	"enchants", "your mats", "tips", "alchemist", "blacksmith", "leatherworker", "tailor", "engineer", "transmute",
+	"mage water", "lockbox", "lockboxes", "lockpicking", "healing power" }
+-- a line that starts like talk ("if a warlock wants to make gold selling summons...") is talk,
+-- whatever it mentions, unless it has a link or says WTS / WTB / LFW
+local TALK = { ["if"] = true, they = true, why = true, idgaf = true, you = true, it = true, its = true, that = true, he = true, she = true,
+	people = true, what = true, how = true, lol = true, lmao = true, when = true, because = true, imagine = true }
 function N.feedKeep(text)
 	if type(text) ~= "string" or #text < 3 then return false end
 	local t = " " .. N.packLinks(text):lower() .. " "
 	for _, pat in ipairs(FEED_SPAM) do if t:find(pat) then return false end end
-	for _, w in ipairs(FEED_SELL) do if t:find("%f[%w]" .. w .. "%f[^%w]") then return true end end
+	local talk = TALK[(t:match("^%s*([%a']+)") or ""):gsub("'", "")] and not text:find("{%a%d") and not text:find("|H")
+		and not any(t, { "wts", "wtb", "wtt", "lfw" })
+	if not talk then
+		for _, w in ipairs(FEED_SELL) do if t:find("%f[%w]" .. w .. "%f[^%w]") then return true end end
+	end
 	return N.parse(text) ~= nil
 end
 
@@ -1213,8 +1336,11 @@ local function addLine(e)
 	if x then
 		if e.got > x.got then x.got = e.got end
 		x.relay = x.relay or e.relay
+		x.mine = x.mine or e.mine
+		if e.relay then x.relayAt = clock() end
 		return x, false
 	end
+	if e.relay then e.relayAt = clock() end
 	N.feed[#N.feed + 1] = e
 	feedIndex[e.key] = e
 	while #N.feed > FEED_MAX do feedIndex[table.remove(N.feed, 1).key] = nil end
@@ -1228,6 +1354,20 @@ N.addFeedLine = addLine
 function N.hasLine(key) return feedIndex[key] ~= nil end
 function N.resetFeedIndex() feedIndex = {} for _, e in ipairs(N.feed) do feedIndex[e.key] = e end end
 
+-- Without a chat number (the game only shows it in some places) nobody can say which OpenGroup
+-- players read the same chat as we do, so there's no election. Instead each line waits a while, by
+-- chance, longer the more players without a number there are; when it has come in from someone
+-- else by then, it's out already and we keep quiet. What still goes out twice is dropped by
+-- whoever has it.
+function N.unknownWait()
+	if L.shard() > 0 then return 0 end
+	local n = 0
+	for _, p in pairs(L.live()) do
+		if (p.shard or 0) == 0 and (P.versionNumber(p.v) or 0) >= 603 then n = n + 1 end
+	end
+	return n == 0 and 0 or math.random(0, FEED_EVERY * math.min(9, n))
+end
+
 -- a line from our own LookingForGroup / Trade (called from N.onChat)
 function N.captureFeed(chan, author, text, class)
 	local low = chan:lower()
@@ -1240,6 +1380,7 @@ function N.captureFeed(chan, author, text, class)
 	local k = e.key
 	if not (feedSentKeys[k] and clock() - feedSentKeys[k] < FEED_REPEAT) then
 		for _, x in ipairs(feedPending) do if x.key == k then return true end end
+		feedDue[k] = clock() + N.unknownWait()
 		feedPending[#feedPending + 1] = e
 		while #feedPending > 60 do table.remove(feedPending, 1) end
 	end
@@ -1414,27 +1555,31 @@ L.onPeerGone = function(name) pcall(N.feedPeerGone, name) end
 
 -- every 20 seconds (on the same beat for everyone): our number's new lines into the tree, if we report
 function N.feedReport()
-	if not enabled() or not L.shard or L.shard() <= 0 or #feedPending == 0 then return false end
+	if not enabled() or not L.shard or #feedPending == 0 then return false end
 	local mine, me, t = L.shard(), L.me() or "", clock()
-	local doLFG = N.shareChat() and N.shouldReport(me, N.chatClaims, t, true)
-	local doTrade = N.shareTrade() and N.inTrade() and N.shouldReport(me, N.tradeClaims, t, true)
-	local items = {}
+	local known = mine > 0
+	local doLFG = N.shareChat() and (not known or N.shouldReport(me, N.chatClaims, t, true))
+	local doTrade = N.shareTrade() and N.inTrade() and (not known or N.shouldReport(me, N.tradeClaims, t, true))
+	local items, later = {}, {}
 	local nl, nt = 0, 0
 	for i = #feedPending, 1, -1 do
 		local e = feedPending[i]
-		if (e.kind == "l" and doLFG) or (e.kind == "t" and doTrade) then
-			if #items < 60 then
+		local out = not known and e.relayAt and t - e.relayAt < FEED_REPEAT   -- someone else passed it on
+		if not out and ((e.kind == "l" and doLFG) or (e.kind == "t" and doTrade)) then
+			if not known and (feedDue[e.key] or 0) > t then table.insert(later, 1, e)
+			elseif #items < 60 then
 				items[#items + 1] = { leader = e.leader, age = math.max(0, t - e.got), got = e.got, kind = e.kind, chan = mine, text = e.text, key = e.key, class = e.class }
 				if e.kind == "l" then nl = nl + 1 else nt = nt + 1 end
 			end
 		end
 	end
-	feedPending = {}
+	feedPending = later
+	for k, at in pairs(feedDue) do if at <= t then feedDue[k] = nil end end
 	if #items == 0 then return false end
 	for _, it in ipairs(items) do feedSentKeys[it.key] = t end
 	N.stats.feedOut = N.stats.feedOut + #items
 	-- the others on our number stand by
-	local home = feedPeers(mine, me)
+	local home = known and feedPeers(mine, me) or {}
 	if t - feedClaimAt > 60 then
 		feedClaimAt = t
 		local what = (nl > 0 and "c" or "") .. (nt > 0 and "t" or "")
@@ -1442,9 +1587,8 @@ function N.feedReport()
 	end
 	-- into the tree: to the root (the name that sorts first). Our own lines come back down to us
 	-- like everyone else's and go on merged with the rest; if we are the root, they start here
-	local known = N.feedKnown()
 	local me = L.short(me)
-	local root = known[1]
+	local root = N.feedKnown()[1]
 	if not root or me < root then widen(nil, nil) queueOut(items) return true end
 	return sendBatch(items, nil, nil, { { name = root, open = true } }) > 0
 end
@@ -1456,11 +1600,13 @@ local function takeLines(items, relay, now)
 	local fresh = {}
 	for _, it in ipairs(items) do
 		if not L.isMe(it.leader) and not (L.ignored and L.ignored(it.leader)) then
-			local _, isNew = addLine({ key = feedKey(it.leader, it.text), chan = it.chan, kind = it.kind, leader = it.leader, text = it.text,
-				got = now - it.age, relay = relay, mine = (it.chan == mine) or nil, class = it.class })
+			-- an older version's idea of a group post can be plain talk: not shown here, still passed on
+			local _, isNew = nil, false
+			if N.feedKeep(N.unpackLinks(it.text)) then _, isNew = addLine({ key = feedKey(it.leader, it.text), chan = it.chan, kind = it.kind, leader = it.leader, text = it.text,
+				got = now - it.age, relay = relay, mine = (it.chan > 0 and it.chan == mine) or nil, class = it.class }) end
 			fresh[#fresh + 1] = { leader = it.leader, age = it.age, got = now - it.age, kind = it.kind, chan = it.chan, text = it.text, new = isNew, class = it.class }
 			-- group posts from another number's LookingForGroup still show in Browse
-			if isNew and it.kind == "l" and it.chan ~= mine and it.age < 600 and not L.listings[it.leader] and not L.nearby[it.leader] then
+			if isNew and it.kind == "l" and (it.chan == 0 or it.chan ~= mine) and it.age < 600 and not L.listings[it.leader] and not L.nearby[it.leader] then
 				local p = N.parse(N.unpackLinks(it.text))
 				if p then
 					L.remote[it.leader] = {

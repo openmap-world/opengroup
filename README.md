@@ -28,7 +28,7 @@ OpenGroup is free and always will be. If you'd like to support it, you can buy m
 
 ## How it works
 
-OpenGroup talks to other players who have it installed using hidden addon whispers, which work across chat numbers and servers. It finds them through your friends list, guild, party, whispers, `/who` and LFG chat, and every user it finds tells it about a few more.
+OpenGroup talks to other players who have it installed over a hidden chat channel and with hidden addon whispers, which work across chat numbers and servers. It finds them through your friends list, guild, party, whispers, `/who` and LFG chat, and every user it finds tells it about a few more.
 
 Each server's Group Finder groups are passed on too: one OpenGroup player per server sends what their Group Finder shows to OpenGroup players elsewhere every 90 seconds (the group leader's name, activity, size and the roles it needs).
 
@@ -58,6 +58,7 @@ Type `/og` or click the minimap button to open it.
 | `/og auto` | Turn auto invite on or off |
 | `/og compact` | Turn compact rows on or off |
 | `/og minimap` | Hide or show the minimap button |
+| `/og channel` | Show how the hidden channel is doing; `/og channel off` leaves it |
 | `/og status` | Show what OpenGroup can see, for bug reports |
 
 ## Bugs and feedback
@@ -88,4 +89,4 @@ I'm using Claude (Anthropic's AI) as a coding partner: it helps write and review
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Dungeon entrances and boss names are from [OpenMap](https://github.com/openmap-world/openmap), MIT too.

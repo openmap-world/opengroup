@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+Hidden channel (new)
+- OpenGroup joins one chat channel you never see, one per faction. A listing or a server's Group Finder groups reach everyone on it in one message, and players find each other without having met.
+- If your messages don't come through on the channel, OpenGroup uses its member list instead: it shows who else runs OpenGroup right now on every layer, and they're reached by hidden whisper.
+- If the game won't let you into one channel name, the next of five is tried, and the lower ones are looked at again later.
+- Players who aren't on the channel, or run an older version, still get everything by hidden whisper.
+- Settings has a switch for it. `/og channel` shows how it's doing, `/og channel off` leaves it.
+
+Window
+- Browse has two rows on top: a full-width search box, and under it switches for All / Groups / Players, My level / All levels and Rows / Cards. All levels is no longer hidden in the Filter menu.
+- Settings starts with a plain connection status (Connected, Connecting, Receiving only) instead of a chat number, and its switches are in three short groups. Pointing at one explains it in full.
+- OpenGroup shows when a quest you're on needs a dungeon, an elite or a rare, at the top of Browse and on List a group, with Find groups and Make a group. It reads your quest log, and uses Polestar, RestedXP and Questie when you have them. With Polestar or RestedXP it also looks about 25 steps ahead and names the next dungeon or elite. Settings can turn it off.
+- Show on map, on the quest bar and in a listing's right-click menu, opens the map at the dungeon's entrance and sets a waypoint. Entrances are from OpenMap, and with OpenMap installed its map glides there.
+- With OpenMap, a dungeon's map has an OpenGroup panel at its bottom left: who is listed, Find groups and Make a group.
+- At a dungeon's entrance, a card shows a listed group that needs a role you can play. While you list a group, a card shows players who fit and are at the dungeon or right by you.
+- A dungeon is only suggested once you've picked up its quests; until then it says which are missing (needs Polestar or RestedXP).
+- Find players, redone: pick a role or class icons, see who's online as cards, Invite or Whisper them.
+- With OpenMap, dungeon entrances show how many groups are listed, and their tooltips the players looking.
+- Find groups searches the game's Group Finder for that dungeon, and Browse names what it's showing. Search Group Finder searches for the activities picked, when any are.
+- A quest that names a dungeon's boss counts as a quest for that dungeon, without Questie (English clients).
+- List a group has pictures in colour, and Raids has one.
+- Custom asks what the group is for. Before, it only offered a tick box called "Custom", so nobody could see what you wanted.
+- World chat shows whole messages: each line is a card with the player, the kind and the chat on top and the message under it. All / Groups / Trade and All chats / Not in my chat replace the tick boxes.
+- Talk is no longer taken for a group post ("such a weird phrase", "why are they in lfg"), nor are guild recruiting or asking for mage water or a lockbox to be opened.
+- World chat lines are passed on even where the game shows no chat number. Lines someone else already passed on aren't sent again.
+- Browse says "Your layer" for a player you've just seen in the world, and pointing at a party member says whether they're on your layer. When the game gives no clue, nothing is shown.
+- Whispers no longer opens as an empty list with buttons that do nothing.
+- Text no longer runs out of the window on the Settings page, and search hints stay on one line.
+
+Fixes
+- OpenGroup works where the game doesn't show a chat number: your Group Finder groups are shared from there too, and the bottom line no longer says "Chat ?"
+- Fixed the UI.lua error on every login ("attempt to index a nil value")
+- When an OpenGroup player on another server says hello, they get your server's Group Finder groups right away instead of waiting for a later round
+- Players whose chat number isn't known yet get other servers' Group Finder groups too
+- An empty Browse list has a Find OpenGroup players button: the /who that was only in Settings
+
 ## v0.6.3-beta
 
 World chat

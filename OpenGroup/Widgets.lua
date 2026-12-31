@@ -523,6 +523,7 @@ W.TILE_ART = {
 	dungeon = { "%sLoadScreenBlackrockDepths", "%sLoadScreenBlackrockSpire", "%sLoadScreenStratholme", "%sLoadScreenScholomance", "%sLoadScreenDeadmines" },
 	quest = { "%sLoadScreenKalimdor", "%sLoadScreenEasternKingdom", "%sLoadScreenEasternKingdoms", "%sLoadScreenKalimdor2" },
 	battle = { "%sLoadScreenWarsongGulch", "%sLoadScreenArathiBasin", "%sLoadScreenPvPBattleground", "%sLoadScreenAlteracValley" },
+	raid = { "%sLoadScreenMoltenCore", "%sLoadScreenBlackWingLair", "%sLoadScreenOnyxia", "%sLoadScreenZulGurub", "%sLoadScreenAhnQiraj", "%sLoadScreenNaxxramas", "%sLoadScreenBlackrockSpire", "%sLoadScreenDeadmines" },
 	custom = { "%sLoadScreenDireMaul", "%sLoadScreenMonastery", "%sLoadScreenUldaman", "%sLoadScreenEasternKingdom", "%sLoadScreenKalimdor" },
 	summon = { "%sLoadScreenEasternKingdom" },
 }
@@ -584,8 +585,8 @@ function W.tile(parent)
 	b:SetScript("OnMouseDown", function(self) self.down:Show() end)
 	b:SetScript("OnMouseUp", function(self) self.down:Hide() end)
 	-- hover lifts the faded picture a little
-	b:SetScript("OnEnter", function(self) if self.file then self.art:SetAlpha(0.5) end end)
-	b:SetScript("OnLeave", function(self) if self.file then self.art:SetAlpha(0.3) end self.down:Hide() end)
+	b:SetScript("OnEnter", function(self) if self.file then self.art:SetAlpha(1) end end)
+	b:SetScript("OnLeave", function(self) if self.file then self.art:SetAlpha(0.75) end self.down:Hide() end)
 	b.sub = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	b.sub:SetPoint("BOTTOMLEFT", b.window, "BOTTOMLEFT", 14, 12)
 	b.sub:SetPoint("RIGHT", b.window, "RIGHT", -12, 0)
@@ -603,7 +604,10 @@ function W.tile(parent)
 	local function size(self)
 		local w, h = self.window:GetSize()
 		if not (w and h and w > 0 and h > 0) then return end
-		if self.file then
+		if self.wash then
+			self.art:ClearAllPoints()
+			self.art:SetAllPoints(self.window)
+		elseif self.file then
 			-- a loading screen (4:3): zoomed well in on its lower middle, past the logo at the top
 			local ratio, zoom = 4 / 3, 1.8
 			local aw, ah
@@ -622,8 +626,9 @@ function W.tile(parent)
 			self.art:SetPoint("TOPRIGHT", self.window, "TOPRIGHT")
 			self.art:SetSize(math.max(w, ht * ratio), math.max(w, ht * ratio) / ratio)
 		end
-		self.fade:SetHeight(math.floor(h * 0.45))
-		if not self.mask then
+		self.fade:SetHeight(math.floor(h * 0.7))
+		if not self.mask and not self.wash then
+			local ratio = 4 / 3
 			-- no masks on this client: fit the picture inside instead
 			self.art:SetSize(math.min(w, h * ratio), math.min(h, w / ratio))
 		end
@@ -637,20 +642,23 @@ function W.tile(parent)
 		local atlas, tint, tinted = W.bannerAtlas(name)
 		self.atlas = atlas
 		self.file = W.tileArt(W.kindOf(name))
+		self.wash = nil
 		if self.file then
-			-- a quiet background: grey and faded, so the name stays the thing you read
+			-- in its own colours, a little dimmed; the dark foot behind the name keeps that readable
 			self.art:SetTexture(self.file)
 			self.art:SetTexCoord(0, 1, 0, 1)
-			self.art:SetDesaturated(true)
+			self.art:SetDesaturated(false)
 			self.art:SetVertexColor(1, 1, 1)
-			self.art:SetAlpha(0.3)
+			self.art:SetAlpha(0.75)
 		elseif atlas then
 			self.art:SetAtlas(atlas)
 			self.art:SetDesaturated(tinted == true)
 			if tinted then self.art:SetVertexColor(tint[1], tint[2], tint[3]) else self.art:SetVertexColor(1, 1, 1) end
 			self.art:SetAlpha(1)
 		else
-			self.art:SetColorTexture(tint[1], tint[2], tint[3], 1)
+			-- no picture at all: a dim wash over the whole tile, not a block of colour in half of it
+			self.wash = true
+			W.gradient(self.art, tint[1], tint[2], tint[3], 0.55, tint[1] * 0.3, tint[2] * 0.3, tint[3] * 0.3, 0.55)
 		end
 		size(self)
 	end
@@ -783,6 +791,75 @@ function W.bar(f)
 	f.barShine:SetHeight(8)
 	W.gradient(f.barShine, 1, 0.85, 0.5, 0.10, 1, 0.85, 0.5, 0.02)
 	W.edge(f, 0.62, 0.48, 0.22, 1)
+	return f
+end
+
+-- the grey hint in a search box: one line, cut off at the box's end instead of wrapping out of it
+function W.hint(box, text)
+	local h = box.Instructions
+	if not h then return end
+	h:SetText(text)
+	if h.SetWordWrap then h:SetWordWrap(false) end
+	if h.SetMaxLines then h:SetMaxLines(1) end
+end
+
+-- a row of joined switches, one of them on: items = { { key, text, width }, ... }; get() gives the key
+-- that's on, set(key) is the click. tip(key) -> title, text for the tooltip
+function W.segments(parent, items, get, set, tip)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetHeight(22)
+	f.buttons, f.get = {}, get
+	local x = 0
+	for i, it in ipairs(items) do
+		local b = CreateFrame("Button", nil, f)
+		b:SetSize(it[3], 22)
+		b:SetPoint("LEFT", x, 0)
+		x = x + it[3] - 1   -- neighbours share an edge
+		b.key = it[1]
+		b.bg = b:CreateTexture(nil, "BACKGROUND")
+		b.bg:SetAllPoints()
+		W.edge(b, 0.42, 0.33, 0.17, 1)
+		b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+		b.hl:SetAllPoints()
+		b.hl:SetColorTexture(1, 0.85, 0.5, 0.08)
+		b.line = b:CreateTexture(nil, "ARTWORK")
+		b.line:SetPoint("BOTTOMLEFT", 1, 1) b.line:SetPoint("BOTTOMRIGHT", -1, 1)
+		b.line:SetHeight(2)
+		b.line:SetColorTexture(1, 0.78, 0.2, 1)
+		b.text = b:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+		b.text:SetPoint("LEFT", 3, 0) b.text:SetPoint("RIGHT", -3, 0)
+		b.text:SetWordWrap(false)
+		b.text:SetText(it[2])
+		b:SetScript("OnClick", function(self)
+			if get() == self.key then return end
+			set(self.key)
+			W.sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+			f:Paint()
+		end)
+		if tip then
+			b:SetScript("OnEnter", function(self)
+				local title, text = tip(self.key)
+				GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+				GameTooltip:SetText(title)
+				if text then GameTooltip:AddLine(text, 1, 1, 1, true) end
+				GameTooltip:Show()
+			end)
+			b:SetScript("OnLeave", GameTooltip_Hide)
+		end
+		f.buttons[i] = b
+	end
+	f:SetWidth(x + 1)
+	function f:Paint()
+		local on = get()
+		for _, b in ipairs(self.buttons) do
+			local mine = b.key == on
+			if mine then W.gradient(b.bg, 0.36, 0.23, 0.07, 0.98, 0.24, 0.14, 0.05, 0.98)
+			else b.bg:SetColorTexture(0.07, 0.055, 0.04, 0.95) end
+			b.line:SetShown(mine)
+			b.text:SetTextColor(mine and 1 or 0.72, mine and 0.86 or 0.64, mine and 0.45 or 0.5)
+		end
+	end
+	f:SetScript("OnShow", f.Paint)
 	return f
 end
 

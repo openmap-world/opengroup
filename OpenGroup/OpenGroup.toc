@@ -15,6 +15,7 @@ Proto.lua
 Activities.lua
 Quests.lua
 Core.lua
+Channel.lua
 Scan.lua
 Nearby.lua
 Widgets.lua

@@ -1,7 +1,7 @@
 import sys, os
 from lupa.lua51 import LuaRuntime
 D = sys.argv[1]
-src = {f: open(os.path.join(D, f)).read() for f in ["Proto.lua","Activities.lua","Quests.lua","Core.lua","Scan.lua","Nearby.lua","Widgets.lua","Alert.lua","UI.lua","AutoInvite.lua","Minimap.lua","GroupFinderTab.lua"]}
+src = {f: open(os.path.join(D, f)).read() for f in ["Proto.lua","Activities.lua","Quests.lua","Core.lua","Channel.lua","Scan.lua","Nearby.lua","Widgets.lua","Alert.lua","UI.lua","AutoInvite.lua","Minimap.lua","GroupFinderTab.lua"]}
 
 # 1. syntax
 lua = LuaRuntime()
@@ -46,6 +46,11 @@ check("peer exchange roundtrip", kx == "X1" and #dx.peers == 2 and dx.peers[1].n
 check("peer exchange rejects junk", P.parse("X1;") == nil and P.parse("X1;a:nan") == nil)
 check("hello carries version", select(2, P.parse(P.hello(1, 2))).version == P.VERSION)
 check("old hello still parses", select(2, P.parse("H1;47;55")).version == "")
+do
+  local _, a = P.parse("H1;47;55;0.6.3-beta;0.6.3-beta")
+  local k, b = P.parse("H1;47;55;0.6.3-beta;0.6.3-beta;123456")
+  check("the channel hello's number changes nothing for readers", k == "H1" and a.shard == b.shard and a.level == b.level and a.version == b.version and a.shown == b.shown)
+end
 -- a test build shows the last released version to others (what 0.6.2 compares), its own after it
 local hf = {} for x in (P.hello(47, 60) .. ";"):gmatch("([^;]*);") do hf[#hf + 1] = x end
 check("others see the released version", hf[4] == (P.isPrerelease(P.VERSION) and P.RELEASED or P.VERSION) and hf[5] == P.VERSION)

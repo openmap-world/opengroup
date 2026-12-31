@@ -75,13 +75,13 @@ end
 -- explicit: the player clicked Search (may retry after a refusal); catID: the category to search.
 -- Without force, the Group Finder is only searched when its results are stale (2 minutes).
 -- (0.6.3: no more searches piggybacked on other clicks. The game's taint log named the /who run
--- from a tab click; /who now only runs from Settings' Search now and Find players' Search, and the
+-- from a tab click; /who now only runs from Settings' Find players and Find players' Search, and the
 -- Group Finder search only from Browse's Search Group Finder button.)
-function S.auto(fromClick, force, explicit, catID)
+function S.auto(fromClick, force, explicit, catID, acts)
 	if InCombatLockdown and InCombatLockdown() then return false end
 	if not explicit then return false end
 	local N = OpenGroup_Nearby
-	return (fromClick and N and N.search(force, explicit, catID)) and true or false
+	return (fromClick and N and N.search(force, explicit, catID, acts)) and true or false
 end
 
 -- the player's own /who searches: the names in them are worth a hello too (a few per search)
